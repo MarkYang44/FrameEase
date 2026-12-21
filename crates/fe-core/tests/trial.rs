@@ -65,6 +65,8 @@ async fn rife_trial_trims_and_keeps_duration() {
     let work = tempfile::tempdir().unwrap();
     let mut args = req(VideoCodec::H264, VideoMode::Lossy);
     args.settings.video.transforms.rife = true;
+    args.input = media("rife.mp4");
+    args.start = 0.5;
     args.duration = 1.0;
     let result = trial::run_trial(&ffmpeg(), &capabilities().await, &args, work.path(), &CancellationToken::new()).await.unwrap();
     let info = fe_core::media::probe(&ffmpeg().ffprobe, &result.output).await.unwrap();

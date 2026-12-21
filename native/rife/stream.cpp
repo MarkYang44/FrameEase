@@ -43,6 +43,10 @@ int main(int argc, char** argv) {
 #endif
     ncnn::create_gpu_instance();
     int gpu = ncnn::get_gpu_count() > 0 ? ncnn::get_default_gpu_index() : -1;
+#ifdef __APPLE__
+    // Paravirtual Metal advertises Vulkan features that fail during inference.
+    if (gpu >= 0 && std::strstr(ncnn::get_gpu_info(gpu).device_name(), "Paravirtual")) gpu = -1;
+#endif
     RIFE model(gpu, false, false, false, gpu < 0 ? 4 : 1, false, true);
 #ifdef _WIN32
     if (model.load(L"rife-v4.6")) return 3;

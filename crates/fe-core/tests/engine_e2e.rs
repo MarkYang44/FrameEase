@@ -539,7 +539,7 @@ async fn rife_streams_sixty_fps_and_preserves_audio() {
         return;
     }
     let r = rig().await;
-    let spec = with(convert(media("h264_aac.mp4"), VideoCodec::H264, VideoMode::Lossy, Container::Mp4, &r.out_dir()),
+    let spec = with(convert(media("rife.mp4"), VideoCodec::H264, VideoMode::Lossy, Container::Mp4, &r.out_dir()),
         |s| s.video.transforms.rife = true);
     let ids = r.engine.enqueue(vec![spec]);
     let job = wait_terminal(&r.engine, &ids, T).await.remove(0);
@@ -573,7 +573,7 @@ async fn rife_with_videotoolbox() {
         return;
     }
     let r = rig().await;
-    let spec = with(convert(media("h264_aac.mp4"), VideoCodec::H264, VideoMode::Lossy, Container::Mp4, &r.out_dir()),
+    let spec = with(convert(media("rife.mp4"), VideoCodec::H264, VideoMode::Lossy, Container::Mp4, &r.out_dir()),
         |s| {
             s.video.transforms.rife = true;
             s.video.speed = Speed::Gpu;

@@ -24,6 +24,9 @@ echo "→ writing test media to $OUT"
 ff -f lavfi -i "$V" -f lavfi -i "$A" -t 4 -c:v libx264 -preset veryfast -crf 23 -g 60 \
    -c:a aac -b:a 128k -ac 2 -movflags +faststart h264_aac.mp4
 
+# Short moving clip for real inference on CPU-only builders.
+ff -f lavfi -i "testsrc2=size=256x144:rate=30" -f lavfi -i "$A" -t 2 -c:v libx264 -c:a aac rife.mp4
+
 # 2. AV1 (SVT-AV1) + Opus, MKV
 ff -f lavfi -i "$V" -f lavfi -i "$A" -t 4 -c:v libsvtav1 -preset 10 -crf 35 -g 60 \
    -c:a libopus -b:a 96k av1_opus.mkv
