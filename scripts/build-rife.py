@@ -56,6 +56,13 @@ for call in ["net.load_param(fp)", "net.load_model(fp)", "net.load_param(parampa
              "net.load_model(modelpath)", "cmd.submit_and_wait()",
              'ex.extract("out0", out_gpu_padded, cmd)', 'ex.extract("out0", out_padded)']:
     rife = rife.replace(call + ";", "if (" + call + " != 0) exit(7);")
+# Recent ncnn versions dereference the device in set_vulkan_device.
+# The CPU route has no device and must leave the network defaults intact.
+for network in ("flownet", "contextnet", "fusionnet"):
+    setter = f"{network}.set_vulkan_device(vkdev);"
+    if rife.count(setter) != 1:
+        raise ValueError(f"Unexpected device setup for {network}")
+    rife = rife.replace(setter, "if (vkdev) " + setter)
 rife = rife.replace('L"%s/%s.', 'L"%ls/%ls.')
 rife = rife.replace("if (!fp)\n        {", "if (!fp)\n        {\n            perror(\"RIFE model\"); exit(7);")
 Path("inference.cpp").write_text(rife, encoding="utf-8")
