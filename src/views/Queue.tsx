@@ -40,6 +40,7 @@ function targetChips(j: Job) {
   if (s.video.mode === "lossless") chips.push(<Chip key="m" tone="ok">{t("common.lossless")}</Chip>);
   else if (s.video.mode === "copy") chips.push(<Chip key="m">{t("common.streamCopy")}</Chip>);
   else if (p?.quality) chips.push(<Chip key="q">{qualityText(p.quality, p.encoder)}</Chip>);
+  if (s.video.transforms.rife) chips.push(<Chip key="rife" tone="accent">RIFE 60 fps</Chip>);
   if (s.trim) chips.push(<Chip key="t">{t("job.trimRange", { start: clock(s.trim.start), end: s.trim.end !== null ? clock(s.trim.end) : t("job.end") })}</Chip>);
   if (p?.hw) chips.push(<Chip key="hw">GPU</Chip>);
   if (s.audio.mode === "none") chips.push(<Chip key="a">{t("job.noAudio")}</Chip>);

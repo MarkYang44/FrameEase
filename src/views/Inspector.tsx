@@ -3,7 +3,7 @@ import { toast } from "sonner";
 import { api, pickPaths, pickSavePath } from "../lib/api";
 import { bytes, codecLabel, fileName } from "../lib/format";
 import { notice, presetName, t } from "../lib/i18n";
-import { useStore } from "../lib/store";
+import { offerAac, useStore } from "../lib/store";
 import type { AudioCodec, JobSettings, Rotate, Speed, VideoCodec, VideoMode } from "../lib/types";
 import { Button, Check, Disclosure, Field, Menu, Segmented, Slider, Tooltip } from "../components/ui";
 
@@ -33,6 +33,7 @@ export function Inspector() {
       s.video.codec = c;
       s.video.encoder = null;
       if (c === "ffv1") {
+        s.video.transforms.rife = false;
         s.video.mode = "lossless";
         s.output.container = "mkv";
       }
@@ -42,6 +43,7 @@ export function Inspector() {
   const setMode = (m: VideoMode) =>
     update((s) => {
       s.video.mode = m;
+      if (m !== "lossy") s.video.transforms.rife = false;
       if (m !== "lossy" && s.video.speed === "gpu") s.video.speed = "balanced";
       if (m === "lossless" && s.subtitles.mode === "burn") s.subtitles.mode = "keep";
     });
@@ -112,6 +114,26 @@ export function Inspector() {
                 </p>
               )
             )}
+          </div>
+        )}
+
+        {lossy && (
+          <div className="ins__group">
+            <Check
+              checked={v.transforms.rife}
+              disabled={!caps?.rife && !v.transforms.rife}
+              onChange={(enabled) => update((s) => {
+                s.video.transforms.rife = enabled;
+                if (enabled) {
+                  s.video.transforms.fps = null;
+                  const rate = s.video.rate;
+                  if ("twoPass" in rate) rate.twoPass = false;
+                }
+              })}
+            >
+              {t("rife.title")}
+            </Check>
+            <p className="ins__explain">{t(!caps?.rife ? "issue.rifeMissing" : v.transforms.rife ? "rife.active" : "rife.hint")}</p>
           </div>
         )}
 
@@ -557,7 +579,7 @@ function Advanced() {
             </div>
           )}
           {(rate.kind === "bitrate" || rate.kind === "targetSize") && (
-            <Check checked={rate.twoPass} disabled={!choice?.twoPass} onChange={(c) => update((x) => void (x.video.rate = { ...rate, twoPass: c }))}>
+            <Check checked={rate.twoPass} disabled={tf.rife || !choice?.twoPass} onChange={(c) => update((x) => void (x.video.rate = { ...rate, twoPass: c }))}>
               {choice?.twoPass ? t("rate.twoPass") : t("rate.twoPassNo", { encoder: choice?.label ?? "" })}
             </Check>
           )}
@@ -603,7 +625,7 @@ function Advanced() {
             </select>
           </Field>
           <Field label={t("adv.fps")}>
-            <select className="select" value={tf.fps ?? ""} onChange={(e) => update((x) => void (x.video.transforms.fps = e.target.value ? Number(e.target.value) : null))}>
+            <select className="select" disabled={tf.rife} value={tf.rife ? "60" : tf.fps ?? ""} onChange={(e) => update((x) => void (x.video.transforms.fps = e.target.value ? Number(e.target.value) : null))}>
               <option value="">{t("adv.fpsKeep")}</option>
               {[60, 50, 30, 25, 24].map((f) => (
                 <option key={f} value={f}>
@@ -679,6 +701,7 @@ function Advanced() {
 }
 
 function Summary() {
+  const useAac = useStore(offerAac);
   const s = useStore((st) => st.settings)!;
   const choice = useStore((st) => st.choice);
   const staged = useStore((st) => st.staged);
@@ -707,7 +730,7 @@ function Summary() {
       <div className="summary__line">
         <FileVideo2 size={14} />
         <span>
-          {t("sum.output", { codec: v.mode === "copy" ? t("sum.sourceCodec") : codecLabel(v.codec), container: s.output.container.toUpperCase() })}
+          {v.transforms.rife && "RIFE 60 fps · "}{t("sum.output", { codec: v.mode === "copy" ? t("sum.sourceCodec") : codecLabel(v.codec), container: s.output.container.toUpperCase() })}
         </span>
       </div>
       <div className="summary__line">
@@ -728,7 +751,7 @@ function Summary() {
       </div>
       <div className="summary__line">
         <AudioLines size={14} />
-        <span>{a.mode === "copy" ? t("sum.audioCopy") : a.mode === "none" ? t("sum.audioNone") : a.codec === "flac" ? t("sum.audioFlac") : t("sum.audioTranscode", { codec: a.codec.toUpperCase(), kbps: a.bitrateKbps })}</span>
+        <span>{a.mode === "copy" ? t(useAac || a.onIncompatible === "transcode" ? "sum.audioFallback" : "sum.audioCopy") : a.mode === "none" ? t("sum.audioNone") : a.codec === "flac" ? t("sum.audioFlac") : t("sum.audioTranscode", { codec: a.codec.toUpperCase(), kbps: a.bitrateKbps })}</span>
       </div>
       <div className="summary__line">
         <FolderOpen size={14} />

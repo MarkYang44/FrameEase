@@ -59,6 +59,7 @@ pub enum FrameCheck {
     SameAsSource,
     /// About this many frames (frame-rate change / trim), ±2%.
     Approx(u64),
+    Rife60(Option<u64>),
     Skip,
 }
 
@@ -115,6 +116,7 @@ pub struct Expected {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct EncodePlan {
+    pub rife: Option<crate::rife::Input>,
     pub passes: Vec<Pass>,
     pub prep: Vec<Prep>,
     pub expected: Expected,
@@ -790,6 +792,16 @@ pub fn plan_convert(settings: &JobSettings, media: &MediaInfo, env: &PlanEnv) ->
         Some((start, None)) => src_duration.map(|d| d - start),
         None => src_duration,
     };
+    let mut rife = None;
+    let ai = vs.transforms.rife;
+    if ai && !caps.rife {
+        issues.push(Issue::new(Notice::new("rifeMissing")).fix("disableRife"));
+    }
+    if ai && (v.hdr != HdrKind::Sdr || v.bit_depth.unwrap_or(8) > 8 || v.alpha || v.interlaced
+        || v.rgb || v.full_range() || vs.transforms.fps.is_some() || v.chroma != Some(Chroma::C420)
+        || !matches!(v.color_space.as_deref(), None | Some("bt709" | "smpte170m" | "bt470bg"))) {
+        issues.push(Issue::new(Notice::new("rifeUnsupported")).fix("disableRife"));
+    }
     let reencode = vs.mode != VideoMode::Copy;
     let hash_ok = trim_range.is_none();
 
@@ -1101,6 +1113,9 @@ pub fn plan_convert(settings: &JobSettings, media: &MediaInfo, env: &PlanEnv) ->
                 && !lossless
                 && def.two_pass;
 
+            if ai && two_pass {
+                issues.push(Issue::new(Notice::new("rifeSinglePass")).fix("singlePass"));
+            }
             if !issues.is_empty() {
                 return Err(PlanError::Blocked(issues));
             }
@@ -1135,21 +1150,67 @@ pub fn plan_convert(settings: &JobSettings, media: &MediaInfo, env: &PlanEnv) ->
 
             // ---- video graph
             let mut chain: Vec<String> = Vec::new();
+            let mut source_map = format!("0:{}", v.index);
+            if ai {
+                let mut decode = strs(&["-nostdin", "-v", "error", "-xerror"]);
+                decode.extend(input_opts.clone());
+                decode.extend(["-i".into(), ff_path(&media.path)]);
+                decode.extend(out_opts.clone());
+                decode.extend(["-map".into(), source_map, "-vf".into(), "fps=60:start_time=0".into()]);
+                let rgb = if cfg!(windows) { "bgr24" } else { "rgb24" };
+                decode.extend(strs(&["-pix_fmt", rgb, "-f", "rawvideo", "pipe:1"]));
+                rife = Some(crate::rife::Input { decode, width: dw, height: dh });
+                source_map = format!("{}:v:0", 1 + subs.inputs.iter().filter(|arg| *arg == "-i").count());
+                geometry.fps = Some(60.0);
+                let matrix = if v.color_space.as_deref() == Some("bt709") { "bt709" } else { "bt601" };
+                chain.push(format!("scale=out_color_matrix={matrix},format=yuv420p"));
+                if let Some((num, den)) = v.sar.as_deref().and_then(|r| r.split_once(':'))
+                    .and_then(|(n, d)| Some((n.parse::<u32>().ok()?, d.parse::<u32>().ok()?)))
+                    .filter(|&(n,d)| n > 0 && d > 0 && n != d)
+                {
+                    let (n, d) = if v.rotation % 180 == 90 { (den, num) } else { (num, den) };
+                    chain.push(format!("setsar={n}/{d}"));
+                }
+                let mut tags = Vec::new();
+                for (key, tag) in [("color_primaries", &v.color_primaries), ("color_trc", &v.color_transfer), ("colorspace", &v.color_space)] {
+                    if let Some(value) = tag.as_deref().filter(|s| s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) {
+                        tags.push(format!("{key}={value}"));
+                    }
+                }
+                tags.push("range=tv".into());
+                chain.push(format!("setparams={}", tags.join(":")));
+                warnings.push(Notice::new("rifeActive"));
+            }
             if let Some(f) = &subs.burn_text {
                 chain.push(f.clone());
             }
             chain.extend(geometry.filters.iter().cloned());
+            // Container BT.709 tags can be absent on decoded frames. VideoToolbox
+            // reads frame properties, so restore the known tags without converting pixels.
+            if !ai && def.name.ends_with("_videotoolbox") && caps.has_filter("setparams") {
+                let tags = color_of(v);
+                if tags.primaries.as_deref() == Some("bt709")
+                    && tags.transfer.as_deref() == Some("bt709")
+                    && tags.space.as_deref() == Some("bt709")
+                {
+                    let mut filter = String::from("setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709");
+                    if let Some(range @ ("tv" | "pc")) = tags.range.as_deref() {
+                        filter.push_str(&format!(":range={range}"));
+                    }
+                    chain.push(filter);
+                }
+            }
             let mut graph: Vec<String> = Vec::new();
             let video_map: String;
             if let Some(src) = &subs.burn_bitmap {
                 let rest = if chain.is_empty() { "null".to_string() } else { chain.join(",") };
-                graph.extend(["-filter_complex".into(), format!("[0:{}][{src}]overlay=eof_action=pass[fe_b];[fe_b]{rest}[fe_v]", v.index)]);
+                graph.extend(["-filter_complex".into(), format!("[{source_map}][{src}]overlay=eof_action=pass[fe_b];[fe_b]{rest}[fe_v]")]);
                 video_map = "[fe_v]".into();
             } else {
                 if !chain.is_empty() {
                     graph.extend(["-vf".into(), chain.join(",")]);
                 }
-                video_map = format!("0:{}", v.index);
+                video_map = source_map;
             }
             if !chain.is_empty() && env.threads < logical {
                 graph.extend(["-filter_threads".into(), env.threads.to_string()]);
@@ -1178,6 +1239,12 @@ pub fn plan_convert(settings: &JobSettings, media: &MediaInfo, env: &PlanEnv) ->
             };
             let mut main = head();
             base_inputs(&mut main, true);
+            if ai {
+                let rgb = if cfg!(windows) { "bgr24" } else { "rgb24" };
+                main.extend(strs(&["-f","rawvideo","-pixel_format",rgb,"-video_size"]));
+                main.push(format!("{dw}x{dh}"));
+                main.extend(strs(&["-framerate","60","-i","pipe:0"]));
+            }
             main.extend(out_opts.clone());
             main.extend(graph.clone());
             main.extend(["-map".into(), video_map.clone()]);
@@ -1232,7 +1299,13 @@ pub fn plan_convert(settings: &JobSettings, media: &MediaInfo, env: &PlanEnv) ->
                 width: if lossless { dw } else { geometry.width },
                 height: if lossless { dh } else { geometry.height },
                 pix_fmt: if lossless { enc_pix.clone() } else { pix_target.clone() },
-                frames: frames_for(geometry.fps),
+                frames: if ai {
+                    let duration = v.duration.or(src_duration).map(|d| {
+                        let (start, end) = trim_range.unwrap_or((0.0, None));
+                        end.unwrap_or(d).min(d) - start
+                    });
+                    FrameCheck::Rife60(duration.map(|d| (60.0 * d).round() as u64))
+                } else { frames_for(geometry.fps) },
                 color: color_of(v),
                 hdr_metadata: v.hdr != HdrKind::Sdr && v.mastering_display.is_some(),
                 rotation: 0,
@@ -1245,10 +1318,11 @@ pub fn plan_convert(settings: &JobSettings, media: &MediaInfo, env: &PlanEnv) ->
     summary.reencode_video = reencode;
     summary.est_size = est_size;
     summary.est_reliability = reliability.into();
-    let est_memory_mb = memory_estimate_mb(def_used, v.width, v.height, vs.speed);
+    let est_memory_mb = memory_estimate_mb(def_used, v.width, v.height, vs.speed) + if ai { 512 + u64::from(v.width) * u64::from(v.height) / 1000 } else { 0 };
     summary.est_memory_mb = Some(est_memory_mb);
     summary.est_disk_bytes = Some(est_upper);
     Ok(EncodePlan {
+        rife,
         passes,
         prep: subs.prep,
         expected: Expected {
@@ -1362,6 +1436,7 @@ pub fn plan_extract(spec: &ExtractSpec, media: &MediaInfo, env: &PlanEnv) -> Res
         ..Default::default()
     };
     Ok(EncodePlan {
+        rife: None,
         passes: vec![Pass { args: a, label: None, weight: 0.7, stage: JobState::Muxing }],
         prep: Vec::new(),
         expected: Expected {
@@ -1499,6 +1574,7 @@ pub fn plan_mux(spec: &MuxSpec, main: &MediaInfo, tracks: &[MediaInfo], env: &Pl
     let duration = std::iter::once(main.duration).chain(tracks.iter().map(|t| t.duration)).flatten().fold(None, |acc: Option<f64>, d| Some(acc.map_or(d, |a| a.max(d))));
     let total: u64 = main.size + tracks.iter().map(|t| t.size).sum::<u64>();
     Ok(EncodePlan {
+        rife: None,
         passes: vec![Pass { args: a, label: None, weight: 0.7, stage: JobState::Muxing }],
         prep: Vec::new(),
         expected: Expected {
@@ -1581,6 +1657,7 @@ pub fn apply_fix(settings: &mut JobSettings, fix: &str, media: Option<&MediaInfo
         }
         "modeLossless" => v.mode = VideoMode::Lossless,
         "modeLossy" => v.mode = VideoMode::Lossy,
+        "disableRife" => v.transforms.rife = false,
         "clearTransforms" => v.transforms = Transforms::default(),
         "singlePass" => match &mut v.rate {
             RateControl::Bitrate { two_pass, .. } | RateControl::TargetSize { two_pass, .. } => *two_pass = false,
@@ -1654,7 +1731,7 @@ mod tests {
             enc("hevc_videotoolbox", &["nv12", "yuv420p", "p010le"], true),
         ];
         c.audio_encoders = vec!["aac".into(), "libopus".into(), "flac".into(), "libmp3lame".into()];
-        c.filters = vec!["scale".into(), "transpose".into(), "overlay".into(), "fps".into(), "crop".into()];
+        c.filters = vec!["setparams".into(), "scale".into(), "transpose".into(), "overlay".into(), "fps".into(), "crop".into()];
         c.hw_decode = vec!["videotoolbox:h264".into()];
         c.lossless = vec![
             LosslessCheck { encoder: "libx264".into(), pix_fmt: "yuv420p".into(), ok: true, detail: String::new() },
@@ -1811,6 +1888,36 @@ mod tests {
         let e = run(&s, &media("h264_aac")).unwrap_err();
         assert_eq!(issue_codes(e.clone()), vec!["noHardwareEncoder"]);
         assert_eq!(fixes(e), vec!["speedBalanced"]);
+    }
+
+    #[test]
+    fn rife_uses_a_separate_clock_and_keeps_audio_on_the_original_input() {
+        let mut s = settings(VideoCodec::H264, VideoMode::Lossy, Container::Mp4);
+        let m = media("h264_aac");
+        assert!(run(&s, &m).unwrap().rife.is_none());
+        s.video.transforms.rife = true;
+        let p = run(&s, &m).unwrap();
+        assert!(has(&p.rife.as_ref().unwrap().decode, &["-vf", "fps=60:start_time=0"]));
+        assert!(has(&args(&p), &["-i", "pipe:0", "-vf"]));
+        assert!(has(&args(&p), &["-map", "1:v:0"]));
+        assert!(has(&args(&p), &["-map", "0:1", "-c:a:0", "copy"]));
+        assert!(fixes(run(&s, &media("hdr10")).unwrap_err()).contains(&"disableRife".into()));
+    }
+
+    #[test]
+    fn videotoolbox_preserves_bt709_without_guessing_missing_tags() {
+        let mut s = settings(VideoCodec::H264, VideoMode::Lossy, Container::Mp4);
+        s.video.speed = Speed::Gpu;
+        let mut m = media("h264_aac");
+        m.video[0].codec = "hevc".into();
+        m.video[0].color_primaries = Some("bt709".into());
+        m.video[0].color_transfer = Some("bt709".into());
+        m.video[0].color_space = Some("bt709".into());
+        m.video[0].color_range = Some("tv".into());
+        let a = args(&run(&s, &m).unwrap());
+        assert!(has(&a, &["-vf", "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"]));
+        m.video[0].color_transfer = None;
+        assert!(!args(&run(&s, &m).unwrap()).iter().any(|arg| arg.contains("color_trc=")));
     }
 
     #[test]

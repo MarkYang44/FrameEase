@@ -118,11 +118,12 @@ pub struct Transforms {
     pub scale: Option<Scale>,
     pub rotate: Option<Rotate>,
     pub fps: Option<f64>,
+    pub rife: bool,
 }
 
 impl Transforms {
     pub fn is_identity(&self) -> bool {
-        self.crop.is_none() && self.scale.is_none() && self.rotate.is_none() && self.fps.is_none()
+        self.crop.is_none() && self.scale.is_none() && self.rotate.is_none() && self.fps.is_none() && !self.rife
     }
 }
 

@@ -16,6 +16,7 @@ pub mod media;
 pub mod plan;
 pub mod presets;
 pub mod process;
+pub mod rife;
 pub mod scan;
 pub mod settings;
 pub mod store;

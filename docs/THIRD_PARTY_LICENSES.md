@@ -2,6 +2,10 @@
 
 本文件由 `python3 scripts/gen_licenses.py` 根据实际依赖图生成，请勿手工编辑。
 
+## RIFE AI 补帧
+
+补帧进程使用 [rife-ncnn-vulkan](https://github.com/nihui/rife-ncnn-vulkan/tree/20221029) 和 RIFE v4.6 模型。相关组件（包括 ncnn、glslang、OpenMP 和 macOS 的 MoltenVK）的许可文件位于应用资源目录 `ffmpeg/rife/licenses`。构建脚本和依赖版本见 `scripts/build-rife.py`。
+
 ## FFmpeg（随应用附带的独立程序）
 
 FrameEase 以子进程方式调用 FFmpeg/ffprobe，不与其链接。随安装包附带的 FFmpeg 构建启用了 GPL 组件（x264、x265 等），因此这些二进制按 GNU GPL 分发；对应源码地址见下方说明。

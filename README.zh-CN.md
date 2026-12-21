@@ -12,7 +12,7 @@
 ![macOS and Windows](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-555)
 [![MIT License](https://img.shields.io/badge/license-MIT-3457D5)](LICENSE)
 
-[下载 v0.1.3](https://github.com/MarkYang44/FrameEase/releases/tag/v0.1.3) · [快速开始](#快速开始) · [开发](#开发) · [文档](#文档)
+[下载 v0.1.4](https://github.com/MarkYang44/FrameEase/releases/tag/v0.1.4) · [快速开始](#快速开始) · [开发](#开发) · [文档](#文档)
 
 ## 概览
 
@@ -36,6 +36,7 @@ FrameEase 将 H.264、HEVC、AV1 和 FFV1 处理流程与持久化批量队列�
 | 工作流 | 功能 |
 | --- | --- |
 | **压缩与转码** | H.264、HEVC、AV1；质量预设、编码器原生质量值、目标码率或体积，以及支持时的两遍编码。 |
+| **AI 补帧** | 在有损压缩中勾选 **RIFE AI 补帧 · 60 fps**。支持单遍编码，输入需为逐行、有限范围的 8 位 SDR YUV 4:2:0 视频。自动识别重复帧，检测到切镜时不跨镜头合成。建议先试压检查运动伪影。 |
 | **无损重编码** | 仅开放通过自检的编码器与像素格式组合，完成后逐帧比对解码像素；FFV1 使用 MKV 存档。 |
 | **流复制** | 不重编码地更换容器或选择轨道，通过数据哈希校验复制轨道。 |
 | **试压** | 编码短片段、滑动对比画面，查看可用的 PSNR、SSIM、VMAF；体积外推仅代表所选片段。 |
@@ -125,6 +126,7 @@ macOS，先准备兼容的 FFmpeg：
 
 ```bash
 npm run ffmpeg:bundle
+python3 scripts/build-rife.py
 npm run app:build
 ```
 
@@ -132,6 +134,7 @@ Windows PowerShell：
 
 ```powershell
 pwsh ./scripts/fetch-ffmpeg-windows.ps1
+python scripts/build-rife.py  # VS 2022 x64 Native Tools
 $env:STATIC_VCRUNTIME = "true"
 npm run app:build
 npm run windows:portable

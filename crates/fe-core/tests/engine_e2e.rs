@@ -531,3 +531,56 @@ fn lock_file(p: &Path) -> Option<std::fs::File> {
 fn unlock_file(_p: &Path, l: Option<std::fs::File>) {
     drop(l);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rife_streams_sixty_fps_and_preserves_audio() {
+    if fe_core::rife::directory().is_none() {
+        assert!(std::env::var_os("FRAMEEASE_REQUIRE_RIFE").is_none(), "build the RIFE worker first");
+        return;
+    }
+    let r = rig().await;
+    let spec = with(convert(media("h264_aac.mp4"), VideoCodec::H264, VideoMode::Lossy, Container::Mp4, &r.out_dir()),
+        |s| s.video.transforms.rife = true);
+    let ids = r.engine.enqueue(vec![spec]);
+    let job = wait_terminal(&r.engine, &ids, T).await.remove(0);
+    let log = std::fs::read_to_string(r.data_dir().join("logs").join(format!("{}.log", job.id))).unwrap();
+    assert_eq!(job.state, JobState::Done, "{log}");
+    let inferred = log.split("inferred=").nth(1).and_then(|s| s.lines().next())
+        .and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0);
+    assert!(inferred > 0, "Expected interpolated frames in worker log: {log}");
+    let m = probe(job.output.as_ref().unwrap()).await;
+    assert_eq!(m.main_video().unwrap().fps, Some(60.0));
+    assert!(check_ok(&job, "streamCopy:1") && check_ok(&job, "decode") && check_ok(&job, "rifeFps"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_rife_cleans_up_partial_output() {
+    if fe_core::rife::directory().is_none() { return; }
+    let r = rig().await;
+    let spec = with(convert(media("long_720p.mp4"), VideoCodec::H264, VideoMode::Lossy, Container::Mp4, &r.out_dir()),
+        |s| s.video.transforms.rife = true);
+    let ids = r.engine.enqueue(vec![spec]);
+    wait_until(&r.engine, &ids[0], T, |j| j.state == JobState::Encoding && j.pid.is_some()).await;
+    assert!(r.engine.cancel(&ids[0]));
+    assert_eq!(wait_terminal(&r.engine, &ids, T).await[0].state, JobState::Cancelled);
+    assert!(part_files(r.dir.path()).is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn rife_with_videotoolbox() {
+    if fe_core::rife::directory().is_none() || !capabilities().await.usable("h264_videotoolbox") {
+        return;
+    }
+    let r = rig().await;
+    let spec = with(convert(media("h264_aac.mp4"), VideoCodec::H264, VideoMode::Lossy, Container::Mp4, &r.out_dir()),
+        |s| {
+            s.video.transforms.rife = true;
+            s.video.speed = Speed::Gpu;
+            s.video.encoder = Some("h264_videotoolbox".into());
+        });
+    let ids = r.engine.enqueue(vec![spec]);
+    let job = wait_terminal(&r.engine, &ids, T).await.remove(0);
+    assert_done(&job);
+    assert!(check_ok(&job, "rifeFps") && check_ok(&job, "frameCount"));
+}

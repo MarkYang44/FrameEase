@@ -143,3 +143,42 @@ test("media details, trimming, and track tools use English after a file is loade
   expect(report).toContain("Audio #1: aac 2 channels");
   expect(report).not.toMatch(/\p{Script=Han}/u);
 });
+
+test("MP4 with float PCM offers a one-time AAC conversion in both languages", async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => {
+    const path = "float.mp4";
+    window.__fe.setState({ staged: [{
+      path, loading: false, error: null,
+      info: { video: [], audio: [{ codec: "pcm_f32le" }], subtitles: [], duration: 235, size: 538000000 } as MediaInfo,
+      preview: { path, ok: false, warnings: [], summary: null, plannedOutput: null, error: null,
+        issues: [{ code: "audioIncompatible", params: { codec: "pcm_f32le", track: "1", container: "mp4" }, fixes: [{ id: "audioTranscode" }] }] },
+    }] });
+  });
+  await expect(page.locator(".start-bar button")).toContainText("转为 AAC");
+  await expect(page.locator(".summary")).toContainText("其余转为 AAC");
+  await language(page, "en");
+  await page.locator(".nav__item").first().click();
+  await expect(page.locator(".start-bar button")).toContainText("Convert to AAC and start");
+  await page.evaluate(() => window.__fe.setState({ caps: null }));
+  await expect(page.locator(".start-bar button")).not.toContainText("AAC");
+});
+
+test("RIFE is opt-in, locks the frame rate and turns off for copy mode", async ({ page }) => {
+  await open(page);
+  const ai = page.getByRole("checkbox", { name: /RIFE/ });
+  await expect(ai).not.toBeChecked();
+  await ai.check();
+  await expect(page.locator(".summary")).toContainText("RIFE 60 fps");
+  await page.getByRole("button", { name: "高级设置", exact: true }).click();
+  const fps = page.locator('select').filter({ has: page.locator('option[value="60"]') });
+  await expect(fps).toBeDisabled();
+  await expect(fps).toHaveValue("60");
+  await language(page, "en");
+  await page.locator(".nav__item").first().click();
+  await expect(page.getByRole("checkbox", { name: /RIFE AI interpolation/ })).toBeChecked();
+  await page.evaluate(() => window.__fe.getState().setConfig((c) => { c.locale = "zh-CN"; }));
+  await page.getByText("流复制", { exact: true }).first().click();
+  await expect(ai).toHaveCount(0);
+  expect(await page.evaluate(() => window.__fe.getState().settings!.video.transforms.rife)).toBe(false);
+});

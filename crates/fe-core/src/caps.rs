@@ -54,6 +54,8 @@ pub struct CpuInfo {
 pub struct Capabilities {
     pub caps_version: u32,
     pub cache_key: String,
+    #[serde(default)]
+    pub rife: bool,
     pub ffmpeg: FfmpegPaths,
     pub version: String,
     pub version_num: Option<(u32, u32)>,
@@ -501,6 +503,7 @@ pub async fn detect(paths: &FfmpegPaths, work_dir: &Path) -> Result<Capabilities
     Ok(Capabilities {
         caps_version: CAPS_VERSION,
         cache_key: cache_key(paths),
+        rife: crate::rife::directory().is_some(),
         ffmpeg: paths.clone(),
         version,
         version_num,
@@ -604,6 +607,7 @@ pub(crate) mod tests {
         Capabilities {
             caps_version: CAPS_VERSION,
             cache_key: String::new(),
+            rife: true,
             ffmpeg: FfmpegPaths { ffmpeg: "ffmpeg".into(), ffprobe: "ffprobe".into(), source: ToolSource::System },
             version: "8.1.2".into(),
             version_num: Some((8, 1)),

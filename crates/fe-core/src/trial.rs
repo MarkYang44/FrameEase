@@ -92,7 +92,7 @@ pub async fn run_trial(
     let started = Instant::now();
     for pass in &plan.passes {
         let opts = RunOptions { program: &ff.ffmpeg, args: &pass.args, cwd: Some(work_dir), log_path: None, stall_limit: None };
-        match process::run_ffmpeg(opts, cancel, |_| {}, |_| {}).await {
+        match process::run_pass(opts, plan.rife.as_ref(), cancel, |_| {}, |_| {}).await {
             Ok(Outcome::Success) => {}
             Ok(Outcome::Cancelled) => return Err(TrialError::Cancelled),
             Ok(Outcome::Failed { tail, .. } | Outcome::Stalled { tail }) => return Err(TrialError::Failed(tail.join("\n"))),
@@ -101,7 +101,7 @@ pub async fn run_trial(
     }
     let encode_secs = started.elapsed().as_secs_f64();
     let bytes = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
-    let (psnr, ssim, vmaf) = if req.metrics && !plan.summary.lossless {
+    let (psnr, ssim, vmaf) = if req.metrics && plan.rife.is_none() && !plan.summary.lossless {
         metrics(ff, caps, &media, &plan, start, seg, &out, cancel).await
     } else {
         (None, None, None)

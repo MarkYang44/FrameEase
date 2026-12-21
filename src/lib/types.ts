@@ -21,6 +21,7 @@ export type Scale = { kind: "maxHeight"; height: number } | { kind: "exact"; wid
 export type Rotate = "cw90" | "ccw90" | "r180" | "flipH" | "flipV";
 
 export interface Transforms {
+  rife: boolean;
   crop: Crop | null;
   scale: Scale | null;
   rotate: Rotate | null;
@@ -259,6 +260,7 @@ export interface CpuInfo {
   arch: string;
 }
 export interface Capabilities {
+  rife: boolean;
   ffmpeg: { ffmpeg: string; ffprobe: string; source: "custom" | "bundled" | "portable" | "system" };
   version: string;
   license: string;

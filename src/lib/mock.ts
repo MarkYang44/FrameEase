@@ -21,7 +21,7 @@ const settings = (): JobSettings => ({
     level: 50,
     rate: { kind: "level" },
     speed: "balanced",
-    transforms: { crop: null, scale: null, rotate: null, fps: null },
+    transforms: { rife: false, crop: null, scale: null, rotate: null, fps: null },
     allowBitDepthReduction: false,
     allowChromaSubsampling: false,
     hwDecode: true,
@@ -130,6 +130,7 @@ setInterval(() => {
 const bootstrap = (): Bootstrap => ({
   init: { kind: "ready" },
   caps: {
+    rife: true,
     ffmpeg: { ffmpeg: "/Applications/FrameEase.app/Contents/Resources/ffmpeg/ffmpeg", ffprobe: "", source: "bundled" },
     version: "8.1.2",
     license: "GPL v3",

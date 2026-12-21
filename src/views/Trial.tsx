@@ -215,7 +215,7 @@ export function TrialDialog({ open, onClose }: { open: boolean; onClose: () => v
                 )}
               </div>
               <p className="small muted" style={{ margin: 0 }}>
-                {t("trial.estimateHint")} {result.summary.lossless ? t("trial.losslessHint") : t("trial.metricsHint")}
+                {t("trial.estimateHint")} {result.warnings.some((w) => w.code === "rifeActive") ? t("rife.trial") : result.summary.lossless ? t("trial.losslessHint") : t("trial.metricsHint")}
               </p>
               <Field label={t("trial.compareAt", { compare: t("trial.compare"), time: clock(at) })}>
                 <Slider label={t("trial.compare")} min={0} max={Math.max(0.1, result.segmentSecs - 0.1)} step={0.1} value={at} onChange={setAt} />

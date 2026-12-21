@@ -175,6 +175,16 @@ pub async fn verify(expected: &Expected, ctx: &VerifyCtx<'_>, mut on_progress: i
                         }
                         Err(e) => checks.push(check("frameCount", false, format!("≈{n}"), e.to_string())),
                     },
+                    FrameCheck::Rife60(count) => {
+                        let fps = v.fps.unwrap_or_default();
+                        checks.push(check("rifeFps", (fps - 60.0).abs() < 0.001, 60, fps));
+                        if let Some(n) = count {
+                            match media::count_packets(ctx.ffprobe, ctx.output, v.index).await {
+                                Ok(b) => checks.push(check("frameCount", n.abs_diff(b) <= 2, n, b)),
+                                Err(e) => checks.push(check("frameCount", false, n, e.to_string())),
+                            }
+                        }
+                    }
                     FrameCheck::Skip => {}
                 }
             }

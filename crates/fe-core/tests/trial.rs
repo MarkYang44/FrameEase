@@ -58,3 +58,16 @@ async fn frames_can_be_extracted_for_side_by_side_compare() {
     let bytes = std::fs::read(&out).unwrap();
     assert_eq!(&bytes[1..4], b"PNG");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rife_trial_trims_and_keeps_duration() {
+    if fe_core::rife::directory().is_none() { return; }
+    let work = tempfile::tempdir().unwrap();
+    let mut args = req(VideoCodec::H264, VideoMode::Lossy);
+    args.settings.video.transforms.rife = true;
+    args.duration = 1.0;
+    let result = trial::run_trial(&ffmpeg(), &capabilities().await, &args, work.path(), &CancellationToken::new()).await.unwrap();
+    let info = fe_core::media::probe(&ffmpeg().ffprobe, &result.output).await.unwrap();
+    assert_eq!(info.main_video().unwrap().nb_frames, Some(60));
+    assert!(result.ssim.is_none());
+}

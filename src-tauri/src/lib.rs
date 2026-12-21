@@ -149,6 +149,7 @@ fn load_cached_caps(path: &std::path::Path, backend: &FfmpegPaths) -> Option<Cap
         {
             // Hardware facts that may change between launches are refreshed cheaply.
             let mut c = c;
+            c.rife = fe_core::rife::directory().is_some();
             c.cpu = caps::cpu_info();
             c.memory_mb = caps::memory_mb().0;
             Some(c)

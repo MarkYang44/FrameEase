@@ -27,6 +27,17 @@ export interface Staged {
   loading: boolean;
 }
 
+function needsAacFix(s: Staged) {
+  return !!s.info && !!s.preview && !s.preview.ok && s.preview.issues.length > 0 &&
+    s.preview.issues.every((issue) => issue.code === "audioIncompatible" && issue.fixes.some((f) => f.id === "audioTranscode"));
+}
+
+export function offerAac({ settings, staged, caps }: Pick<Store, "settings" | "staged" | "caps">) {
+  return settings?.audio.mode === "copy" && settings.audio.onIncompatible === "ask" &&
+    !!caps?.audioEncoders.includes("aac") && staged.some(needsAacFix) &&
+    staged.every((s) => !s.info || s.preview?.ok || needsAacFix(s));
+}
+
 interface Store {
   init: InitStatus;
   caps: Capabilities | null;
@@ -225,12 +236,19 @@ export const useStore = create<Store>((set, get) => {
     clearStaged: () => set({ staged: [] }),
 
     async startStaged() {
+      const useAac = offerAac(get());
       const { staged, settings } = get();
       if (!settings) return;
       const ready = staged.filter((s) => s.info);
       if (ready.length === 0) return;
       // Each job gets its own snapshot of the settings.
-      const ids = await api.enqueue(ready.map((s) => ({ kind: "convert" as const, input: s.path, settings: clone(settings) })));
+      const ids = await api.enqueue(ready.map((s) => {
+        const snapshot = clone(settings);
+        if (useAac && needsAacFix(s)) {
+          snapshot.audio.onIncompatible = "transcode";
+        }
+        return { kind: "convert" as const, input: s.path, settings: snapshot };
+      }));
       set((st) => ({ staged: st.staged.filter((s) => !s.info) }));
       if (get().status?.paused) await api.setPaused(false);
       toast.success(t("queue.addedCount", { n: ids.length }));

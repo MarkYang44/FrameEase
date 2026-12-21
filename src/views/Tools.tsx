@@ -108,7 +108,7 @@ export function TrimView() {
     if (!path || !settings) return;
     const s = clone(settings);
     s.trim = { start, end: end < duration - 0.05 ? end : null };
-    if (mode === "fast") s.video.mode = "copy";
+    if (mode === "fast") { s.video.mode = "copy"; s.video.transforms.rife = false; }
     else if (s.video.mode === "copy") s.video.mode = "lossy";
     s.output.nameTemplate = `${s.output.nameTemplate.replace("{name}", t("trim.nameTemplate"))}`;
     try {

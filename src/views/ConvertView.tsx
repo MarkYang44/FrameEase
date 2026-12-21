@@ -4,7 +4,7 @@ import { FilePlus2, FolderPlus, FlaskConical, Film } from "lucide-react";
 import { api, pickPaths, VIDEO_EXTENSIONS } from "../lib/api";
 import { bytes, clock, codecLabel, fileName, fps, middleTruncate } from "../lib/format";
 import { notice, t } from "../lib/i18n";
-import { type Staged, useStore } from "../lib/store";
+import { offerAac, type Staged, useStore } from "../lib/store";
 import { Button, Check, Chip } from "../components/ui";
 import { Inspector } from "./Inspector";
 import { QueueSection, StagedRowActions } from "./Queue";
@@ -77,6 +77,7 @@ function StagedSection() {
   const settings = useStore((st) => st.settings);
   const ready = staged.filter((s) => s.info).length;
   const withIssues = staged.filter((s) => s.preview && !s.preview.ok && s.preview.issues.length).length;
+  const useAac = useStore(offerAac);
   // Fixes offered for any staged file, applied to the shared settings in one click.
   const fixes = Array.from(new Set(staged.flatMap((s) => s.preview?.issues.flatMap((i) => i.fixes.map((f) => f.id)) ?? [])));
 
@@ -109,9 +110,9 @@ function StagedSection() {
       </div>
       <div className="start-bar">
         <Button variant="primary" size="lg" disabled={ready === 0} onClick={() => start().catch((e) => toast.error(String(e)))}>
-          {t("staged.start", { n: ready })}
+          {t(useAac ? "staged.startAac" : "staged.start", { n: ready })}
         </Button>
-        <span className="small muted grow">{t("staged.startHint")}</span>
+        <span className="small muted grow">{t(useAac ? "staged.aacHint" : "staged.startHint")}</span>
       </div>
       {fixes.length > 0 && (
         <div className="row row--wrap" style={{ marginTop: 10 }}>

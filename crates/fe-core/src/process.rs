@@ -206,6 +206,16 @@ pub fn display_command(program: &Path, args: &[String]) -> String {
 pub async fn run_ffmpeg(
     opts: RunOptions<'_>,
     cancel: &tokio_util::sync::CancellationToken,
+    on_spawn: impl FnMut(u32),
+    on_progress: impl FnMut(&Progress),
+) -> std::io::Result<Outcome> {
+    run_pass(opts, None, cancel, on_spawn, on_progress).await
+}
+
+pub async fn run_pass(
+    opts: RunOptions<'_>,
+    rife: Option<&crate::rife::Input>,
+    cancel: &tokio_util::sync::CancellationToken,
     mut on_spawn: impl FnMut(u32),
     mut on_progress: impl FnMut(&Progress),
 ) -> std::io::Result<Outcome> {
@@ -217,11 +227,17 @@ pub async fn run_ffmpeg(
         let _ = writeln!(f, "\n$ {}", display_command(opts.program, opts.args));
     }
     let mut cmd = command(opts.program);
+    let upstream = if let Some(input) = rife {
+        let (decoder, worker, frames) = input.start(opts.program, log.as_ref())?;
+        cmd.stdin(frames);
+        Some((decoder, worker))
+    } else { None };
     cmd.args(opts.args).stdout(Stdio::piped()).stderr(Stdio::piped());
     if let Some(dir) = opts.cwd {
         cmd.current_dir(dir);
     }
     let mut child = cmd.spawn()?;
+    drop(cmd);
     #[cfg(windows)]
     win_job::adopt(&child);
     if let Some(pid) = child.id() {
@@ -306,6 +322,17 @@ pub async fn run_ffmpeg(
     };
     let tail = err_task.await.map(|t| t.lines()).unwrap_or_default();
     if status.success() {
+        if let Some((mut decoder, mut worker)) = upstream {
+            let finished = async { tokio::try_join!(worker.wait(), decoder.wait()) };
+            tokio::select! {
+                _ = cancel.cancelled() => return Ok(Outcome::Cancelled),
+                r = tokio::time::timeout(Duration::from_secs(10), finished) => {
+                    if !matches!(r, Ok(Ok((w,d))) if w.success() && d.success()) {
+                        return Err(std::io::Error::other("RIFE or video decoder failed"));
+                    }
+                }
+            }
+        }
         return Ok(Outcome::Success);
     }
     #[cfg(unix)]
@@ -318,7 +345,7 @@ pub async fn run_ffmpeg(
 /// Windows: put backend processes in a kill-on-close job object so they die
 /// with the app even if it crashes.
 #[cfg(windows)]
-mod win_job {
+pub(crate) mod win_job {
     use std::sync::OnceLock;
     use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::System::JobObjects::{

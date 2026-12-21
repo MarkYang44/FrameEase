@@ -51,6 +51,15 @@ jobs:
         shell: bash
         run: bash scripts/ci-step.sh "FFmpeg" pwsh -NoProfile -File scripts/fetch-ffmpeg-windows.ps1
 
+      - name: MSVC environment for RIFE
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Bundle RIFE v4.6
+        run: python scripts/build-rife.py
+
       - run: npm ci
 
       - name: Generate synthetic test media
@@ -60,6 +69,8 @@ jobs:
       # Unit + end-to-end tests against the real backend (includes the locked-CSV regression).
       # --no-fail-fast: report every failing test binary, not just the first.
       - name: Core tests
+        env:
+          FRAMEEASE_REQUIRE_RIFE: "1"
         shell: bash
         run: bash scripts/ci-step.sh "Core tests" cargo test -p fe-core --no-fail-fast -- --test-threads=2
 

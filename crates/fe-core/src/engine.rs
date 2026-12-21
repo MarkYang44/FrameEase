@@ -483,6 +483,10 @@ fn prune_logs(dir: &Path) {
     }
 }
 
+fn uses_rife(j: &Job) -> bool {
+    matches!(&j.spec, JobSpec::Convert { settings, .. } if settings.video.transforms.rife)
+}
+
 fn is_light(j: &Job) -> bool {
     if let Some(p) = &j.plan {
         return p.hw || !p.reencode_video;
@@ -653,14 +657,19 @@ impl Inner {
             let mut light_running = st.running.values().filter(|r| r.light).count() as u32;
             let available_mb = caps::memory_mb().1;
             let mut blocked = None;
-            let candidates: Vec<(JobId, bool, u64)> = st
+            // Each RIFE worker already queues multiple GPU submissions.
+            let mut rife_busy = st.jobs.iter().any(|j| uses_rife(j) && st.running.contains_key(&j.id));
+            let candidates: Vec<_> = st
                 .jobs
                 .iter()
                 .filter(|j| j.state == JobState::Waiting && !st.running.contains_key(&j.id))
-                .map(|j| (j.id.clone(), is_light(j), j.plan.as_ref().and_then(|p| p.est_memory_mb).unwrap_or(600)))
+                .map(|j| (j.id.clone(), is_light(j), uses_rife(j), j.plan.as_ref().and_then(|p| p.est_memory_mb).unwrap_or(600)))
                 .collect();
             let mut cpu_blocked = false;
-            for (id, light, mem) in candidates {
+            for (id, light, rife, mem) in candidates {
+                if rife && rife_busy {
+                    continue;
+                }
                 let use_light = light && light_running < light_slots;
                 if !use_light && (cpu_blocked || cpu_running >= cpu_slots) {
                     continue;
@@ -687,6 +696,7 @@ impl Inner {
                     j.started_at = Some(now_ms());
                     started_snapshots.push(j.clone());
                 }
+                rife_busy |= rife;
                 st.running.insert(id.clone(), run.clone());
                 if use_light {
                     light_running += 1;
@@ -998,8 +1008,9 @@ impl Inner {
                 };
                 let opts = RunOptions { program: &ff.ffmpeg, args: &pass.args, cwd: Some(work_dir), log_path: Some(log), stall_limit: Some(stall_limit) };
                 let base = done_w;
-                let outcome = process::run_ffmpeg(
+                let outcome = process::run_pass(
                     opts,
+                    plan.rife.as_ref(),
                     &pass_cancel,
                     |pid| {
                         self.update(id, true, |j| j.pid = Some(pid));
@@ -1011,6 +1022,7 @@ impl Inner {
                 monitor.abort();
                 self.update(id, true, |j| j.pid = None);
                 match outcome {
+                    Err(e) if plan.rife.is_some() => return Err(Fail::Error(Notice::new("rifeFailed"), pass.stage, Some(e.to_string()))),
                     Err(e) => return Err(Fail::Error(Notice::new("backendMissing").with("reason", e), pass.stage, None)),
                     Ok(Outcome::Success) => break,
                     Ok(Outcome::Stalled { .. }) if !retried && !run.cancel.is_cancelled() => {

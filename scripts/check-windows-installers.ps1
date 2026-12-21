@@ -19,6 +19,9 @@ function Test-Unpacked([string]$label, [string]$dir) {
   if (($got -join "|") -ne ($want -join "|")) {
     throw "${label}: its ffmpeg folder holds [$($got -join ', ')], expected [$($want -join ', ')]"
   }
+  foreach ($file in "frameease-rife.exe", "rife-v4.6/flownet.param", "rife-v4.6/flownet.bin") {
+    if (-not (Test-Path (Join-Path $ff.DirectoryName "rife/$file"))) { throw "${label}: missing RIFE file $file" }
+  }
   # The app's About section points to this list next to the ffmpeg folder.
   if (-not (Test-Path (Join-Path (Split-Path $ff.DirectoryName) "THIRD_PARTY_LICENSES.md"))) {
     throw "${label}: THIRD_PARTY_LICENSES.md is missing next to the ffmpeg folder"
