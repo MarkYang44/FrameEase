@@ -51,14 +51,19 @@ jobs:
         shell: bash
         run: bash scripts/ci-step.sh "FFmpeg" pwsh -NoProfile -File scripts/fetch-ffmpeg-windows.ps1
 
-      - name: MSVC environment for RIFE
+      # Keep MSVC's environment local to this step. Otherwise Rust under
+      # Git Bash can resolve Git's usr/bin/link.exe instead of the MSVC linker.
+      - name: Bundle RIFE v4.6 (Windows)
         if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: x64
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
+          python scripts/build-rife.py
 
-      - name: Bundle RIFE v4.6
-        run: python scripts/build-rife.py
+      - name: Bundle RIFE v4.6 (macOS)
+        if: runner.os == 'macOS'
+        run: python3 scripts/build-rife.py
 
       - run: npm ci
 
