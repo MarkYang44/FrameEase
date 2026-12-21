@@ -56,7 +56,8 @@ for call in ["net.load_param(fp)", "net.load_model(fp)", "net.load_param(parampa
              "net.load_model(modelpath)", "cmd.submit_and_wait()",
              'ex.extract("out0", out_gpu_padded, cmd)', 'ex.extract("out0", out_padded)']:
     rife = rife.replace(call + ";", "if (" + call + " != 0) exit(7);")
-rife = rife.replace("if (!fp)\n        {", "if (!fp)\n        {\n            exit(7);")
+rife = rife.replace('L"%s/%s.', 'L"%ls/%ls.')
+rife = rife.replace("if (!fp)\n        {", "if (!fp)\n        {\n            perror(\"RIFE model\"); exit(7);")
 Path("inference.cpp").write_text(rife, encoding="utf-8")
 shutil.copytree(native / "licenses", out / "licenses", dirs_exist_ok=True)
 ncnn = "https://github.com/Tencent/ncnn/releases/download"

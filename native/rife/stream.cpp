@@ -41,18 +41,21 @@ int main(int argc, char** argv) {
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
 #endif
-    ncnn::create_gpu_instance();
-    int gpu = ncnn::get_gpu_count() > 0 ? ncnn::get_default_gpu_index() : -1;
+    int gpu = -1;
+    if (!std::getenv("FRAMEEASE_RIFE_CPU") && ncnn::create_gpu_instance() == 0 && ncnn::get_gpu_count() > 0)
+        gpu = ncnn::get_default_gpu_index();
 #ifdef __APPLE__
     // Paravirtual Metal advertises Vulkan features that fail during inference.
     if (gpu >= 0 && std::strstr(ncnn::get_gpu_info(gpu).device_name(), "Paravirtual")) gpu = -1;
 #endif
+    fprintf(stderr, "RIFE device index %d (-1 = CPU)\n", gpu);
     RIFE model(gpu, false, false, false, gpu < 0 ? 4 : 1, false, true);
 #ifdef _WIN32
     if (model.load(L"rife-v4.6")) return 3;
 #else
     if (model.load("rife-v4.6")) return 3;
 #endif
+    fprintf(stderr, "RIFE model loaded\n");
     const size_t bytes = size_t(w) * h * 3;
     ncnn::Mat prev(w,h,size_t(3),3), next(w,h,size_t(3),3);
     if (fread(prev.data, 1, bytes, stdin) != bytes) return 4;
