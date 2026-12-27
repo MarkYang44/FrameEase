@@ -647,7 +647,7 @@ async fn audio_comparison_decodes_aligned_bounded_pairs_and_rejects_stale_result
     let wav = r.dir.path().join("A & B.wav");
     assert!(std::process::Command::new(ffmpeg().ffmpeg)
         .args(["-v", "error", "-f", "lavfi", "-i",
-            "aevalsrc=0.3*sin(2*PI*(220+t)*t)|0.2*sin(2*PI*771*t):s=48000:d=16", "-c:a", "pcm_s24le"])
+            "aevalsrc=0.3*sin(2*PI*(220+t)*t)|0.2*sin(2*PI*771*t):s=44100:d=16", "-c:a", "pcm_s24le"])
         .arg(&wav).status().unwrap().success());
     let token = CancellationToken::new();
     let ff = ffmpeg();
@@ -658,7 +658,8 @@ async fn audio_comparison_decodes_aligned_bounded_pairs_and_rejects_stale_result
         })]);
         let j = wait_terminal(&r.engine, &ids, T).await.remove(0);
         assert_done(&j);
-        for start in [0.0_f64, 7.5] {
+        // 7.375 s falls between two source samples at 44.1 kHz.
+        for start in [0.0_f64, 7.375] {
             let pcm = audio_compare(&ff.ffmpeg, &j, start, &token).await.unwrap();
             assert_eq!(pcm.len(), ((16.0-start).min(12.0)*48000.0) as usize * 16);
             let mut error = 0.0;

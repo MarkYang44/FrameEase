@@ -135,10 +135,12 @@ pub async fn audio_compare(
     // Raw streams can lose the container's codec delay and seek index on
     // extraction. Decode identical packets including priming on both sides,
     // then trim the joined PCM once. Even input -ss 0 can drop the first packet.
-    let seek = if copied { 0.0 } else { (start - 3.0).max(0.0) };
+    // Start on a whole second at both sample rates. An explicit resampler
+    // runs after input trimming, independent of each codec's packet boundary.
+    let seek = if copied { 0.0 } else { (start.floor() - 3.0).max(0.0) };
     let skip = (start - seek).to_string();
     let offset = seek.to_string();
-    let stereo = "aformat=sample_rates=48000:sample_fmts=flt:channel_layouts=stereo,asetpts=N/SR/TB";
+    let stereo = "aresample=48000:osf=flt:ochl=stereo,asetpts=N/SR/TB";
     let filter = format!("[0:{index}]{stereo}[a];[1:a:0]{stereo}[b];[a][b]join=inputs=2:channel_layout=quad:map=0.0-FL|0.1-FR|1.0-BL|1.1-BR");
     let mut args = vec!["-v", "error"];
     for path in [&src, &dst] {
