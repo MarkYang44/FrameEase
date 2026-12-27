@@ -44,7 +44,7 @@ pub struct ScanResult {
 }
 
 impl ScanResult {
-    /// First group by size, then compare a block away from common media headers.
+    /// Group by size, then sample the start, middle and end to narrow exact comparisons.
     /// Only an exact match can skip an input. Read errors always keep the file.
     pub fn deduplicate(&mut self, staged: &[PathBuf]) {
         let mut groups: HashMap<u64, Vec<_>> = HashMap::new();
@@ -77,13 +77,17 @@ impl ScanResult {
 
 fn sample_key(path: &Path, size: u64) -> io::Result<u64> {
     let mut file = std::fs::File::open(path)?;
-    let mut block = [0; 8192];
+    let mut block = [0; 2048];
     let len = size.min(block.len() as u64);
-    file.seek(SeekFrom::Start((size - len) / 2))?;
-    let sample = &mut block[..len as usize];
-    file.read_exact(sample)?;
+    let last = size - len;
     let mut key = DefaultHasher::new();
-    key.write(sample);
+    let sample = &mut block[..len as usize];
+    for offset in [0, last / 2, last] {
+        file.seek(SeekFrom::Start(offset))?;
+        file.read_exact(sample)?;
+        key.write(sample);
+        if last == 0 { break; }
+    }
     Ok(key.finish())
 }
 
@@ -336,33 +340,50 @@ mod tests {
         assert!(!is_video_ext(Path::new("c.srt")));
         assert!(!is_video_ext(Path::new("noext")));
     }
-}
 
-#[cfg(test)]
-#[test]
-fn distinct_paths_keep_hierarchy_and_compare_actual_bytes_only_on_size_matches() {
-    use std::fs;
-    let d = tempfile::tempdir().unwrap();
-    let album = d.path().join("Album");
-    let cd = album.join("一");
-    fs::create_dir_all(&cd).unwrap();
-    let a = album.join("a.wav");
-    let b = cd.join("a.wav");
-    let c = cd.join("clone.wav");
-    let mut samples = vec![1; 250_000];
-    fs::write(&a, &samples).unwrap();
-    fs::copy(&a, &c).unwrap();
-    fs::hard_link(&a, cd.join("linked.wav")).unwrap();
-    samples[145_671] = 0;
-    fs::write(&b, &samples).unwrap();
-    let opts = ScanOptions { recursive: true, include_audio: true, ..Default::default() };
-    let mut result = scan_inputs(&[album, a.clone()], &opts);
-    result.deduplicate(&[]);
-    assert_eq!(result.files, [a.clone(), b.clone()]);
-    assert_eq!(result.skipped_duplicates, 3);
-    assert_eq!(result.folders[&b], PathBuf::from("Album/一"));
-    let mut second = scan_inputs(&[c, b.clone()], &opts);
-    second.deduplicate(&[a]);
-    assert_eq!(second.files, [b]);
-    assert!(second.folders.is_empty());
+    #[test]
+    fn distinct_paths_keep_hierarchy_and_compare_actual_bytes_only_on_size_matches() {
+        let d = tempfile::tempdir().unwrap();
+        let album = d.path().join("Album");
+        let cd = album.join("一");
+        fs::create_dir_all(&cd).unwrap();
+        let a = album.join("a.wav");
+        let b = cd.join("a.wav");
+        let c = cd.join("clone.wav");
+        let mut samples = vec![1; 250_000];
+        fs::write(&a, &samples).unwrap();
+        fs::copy(&a, &c).unwrap();
+        fs::hard_link(&a, cd.join("linked.wav")).unwrap();
+        samples[145_671] = 0;
+        fs::write(&b, &samples).unwrap();
+        // These two files share all sampled blocks. Only byte comparison separates them.
+        assert_eq!(sample_key(&a, 250_000).unwrap(), sample_key(&b, 250_000).unwrap());
+        let opts = ScanOptions { recursive: true, include_audio: true, ..Default::default() };
+        let mut result = scan_inputs(&[album, a.clone()], &opts);
+        result.deduplicate(&[]);
+        assert_eq!(result.files, [a.clone(), b.clone()]);
+        assert_eq!(result.skipped_duplicates, 3);
+        assert_eq!(result.folders[&b], PathBuf::from("Album/一"));
+        let mut second = scan_inputs(&[c, b.clone()], &opts);
+        second.deduplicate(&[a]);
+        assert_eq!(second.files, [b]);
+        assert!(second.folders.is_empty());
+    }
+
+    #[test]
+    fn sample_key_separates_same_size_tracks_with_a_silent_middle() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("track.wav");
+        for size in [0, 1, 2048, 2049, 4096] {
+            fs::write(&path, vec![0; size]).unwrap();
+            sample_key(&path, size as u64).unwrap();
+        }
+        let mut bytes = vec![0; 65_536];
+        let mut keys = HashSet::new();
+        for offset in [0, 32_768, 65_535] {
+            bytes[offset] = 1;
+            fs::write(&path, &bytes).unwrap();
+            assert!(keys.insert(sample_key(&path, bytes.len() as u64).unwrap()));
+        }
+    }
 }
