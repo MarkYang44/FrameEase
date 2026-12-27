@@ -89,7 +89,8 @@ export const api = {
   redetectCaps: () => call<Capabilities>("redetect_caps"),
   describeSettings: (settings: JobSettings) => call<EncoderChoice>("describe_settings", { settings }),
   probeFiles: (paths: string[]) => call<ProbeEntry[]>("probe_files", { paths }),
-  scanInputs: (paths: string[], recursive: boolean) => call<ScanResult>("scan_inputs", { paths, recursive }),
+  scanInputs: (paths: string[], recursive: boolean, includeAudio = false, outputDir: string | null = null) =>
+    call<ScanResult>("scan_inputs", { paths, recursive, includeAudio, outputDir }),
   planPreview: (items: { path: string; settings: JobSettings }[]) => call<PreviewResult[]>("plan_preview", { items }),
   applyFix: (settings: JobSettings, fix: string) => call<JobSettings>("settings_apply_fix", { settings, fix }),
   enqueue: (specs: JobSpec[]) => call<string[]>("enqueue", { specs }),

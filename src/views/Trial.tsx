@@ -1,4 +1,4 @@
-import { type CSSProperties, type PointerEvent, useEffect, useRef, useState } from "react";
+import { type CSSProperties, type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, fileSrc } from "../lib/api";
 import { bytes, clock, fileName, middleTruncate } from "../lib/format";
 import { notice, t } from "../lib/i18n";
@@ -59,6 +59,7 @@ export function TrialDialog({ open, onClose }: { open: boolean; onClose: () => v
   const [start, setStart] = useState(0);
   const [duration, setDuration] = useState("10");
   const [running, setRunning] = useState(false);
+  const active = useRef<symbol | null>(null);
   const [result, setResult] = useState<TrialResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [at, setAt] = useState(0);
@@ -68,21 +69,37 @@ export function TrialDialog({ open, onClose }: { open: boolean; onClose: () => v
   const total = file?.info?.duration ?? 0;
   const hdr = file?.info?.video.some((v) => v.hdr !== "sdr");
 
-  useEffect(() => {
-    if (open && file && path !== file.path) {
-      setPath(file.path);
-      setStart(Math.floor(total * 0.3));
-      setResult(null);
-    }
-  }, [open, file, path, total]);
+  const source = file?.path;
+  useLayoutEffect(() => {
+    if (!open || !source) return;
+    setPath(source);
+    setStart(Math.floor(total * 0.3));
+  }, [open, source, total]);
+
+  function cancelTrial() {
+    if (!active.current) return;
+    active.current = null;
+    void api.trialCancel().catch(() => {});
+  }
+
+  // Invalidate before paint. A cancelled IPC request can still resolve after
+  // another file, segment or new dialog session has taken its place.
+  useLayoutEffect(() => {
+    setRunning(false);
+    setResult(null);
+    setFrames({ before: null, after: null });
+    setError(null);
+    setAt(0);
+    return cancelTrial;
+  }, [open, source, start, duration, settings]);
 
   useEffect(() => {
-    if (!result || !file) return;
+    if (!open || !result || !source) return;
     let alive = true;
     const timer = setTimeout(async () => {
       try {
         const [before, after] = await Promise.all([
-          api.extractFrame(file.path, result.start + at, 1280, "src"),
+          api.extractFrame(source, result.start + at, 1280, "src"),
           api.extractFrame(result.output, at, 1280, "trial"),
         ]);
         if (alive) setFrames({ before, after });
@@ -94,33 +111,37 @@ export function TrialDialog({ open, onClose }: { open: boolean; onClose: () => v
       alive = false;
       clearTimeout(timer);
     };
-  }, [result, at, file]);
+  }, [open, result, at, source]);
 
   const run = async () => {
-    if (!file || !settings) return;
+    if (!file || !settings || active.current) return;
+    const request = Symbol();
+    active.current = request;
     setRunning(true);
     setError(null);
     setResult(null);
     setFrames({ before: null, after: null });
     try {
       const r = await api.trialRun({ path: file.path, settings, start, duration: Number(duration), metrics: true });
+      if (active.current !== request) return;
       setResult(r);
       setAt(r.segmentSecs / 2);
     } catch (e) {
+      if (active.current !== request) return;
       const code = String(e);
       if (code !== "cancelled") setError(notice("issue", { code }));
     } finally {
-      setRunning(false);
+      if (active.current === request) {
+        active.current = null;
+        setRunning(false);
+      }
     }
   };
 
   return (
     <Dialog
       open={open}
-      onClose={() => {
-        if (running) api.trialCancel();
-        onClose();
-      }}
+      onClose={onClose}
       title={t("trial.title")}
       wide
     >
@@ -130,7 +151,7 @@ export function TrialDialog({ open, onClose }: { open: boolean; onClose: () => v
         <div className="block" style={{ gap: "var(--space-16)" }}>
           <div className="row row--wrap trial-controls">
             <Field label={t("trial.file")}>
-              <select className="select" value={file.path} onChange={(e) => setPath(e.target.value)}>
+              <select className="select" aria-label={t("trial.file")} value={file.path} onChange={(e) => setPath(e.target.value)}>
                 {staged.map((s) => (
                   <option key={s.path} value={s.path}>
                     {middleTruncate(fileName(s.path), 40)}
@@ -156,7 +177,7 @@ export function TrialDialog({ open, onClose }: { open: boolean; onClose: () => v
               />
             </Field>
             {running ? (
-              <Button onClick={() => api.trialCancel()}>{t("trial.cancel")}</Button>
+              <Button onClick={() => { cancelTrial(); setRunning(false); }}>{t("trial.cancel")}</Button>
             ) : (
               <Button variant="primary" onClick={run}>
                 {t("trial.run")}
@@ -227,12 +248,7 @@ export function TrialDialog({ open, onClose }: { open: boolean; onClose: () => v
         </div>
       )}
       <div className="dialog__actions" style={{ marginTop: "var(--space-16)" }}>
-        <Button
-          onClick={() => {
-            if (running) api.trialCancel();
-            onClose();
-          }}
-        >
+        <Button onClick={onClose}>
           {t("common.close")}
         </Button>
       </div>

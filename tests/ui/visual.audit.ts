@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { loadSample } from "./sample";
+import { captureAudioJobs, loadSample } from "./sample";
 import tokens from "../../design/tokens.json" with { type: "json" };
 
 type Capture = { file: string; issues: string[] };
@@ -18,7 +18,7 @@ async function inspect(page: Page) {
     const issues = new Set<string>();
     const nodes = (s: string) => [...document.querySelectorAll<HTMLElement>(s)].filter(e => e.offsetWidth);
     const label = (e: Element) => e.classList[0] || e.tagName;
-    const groups = ".app,.main,.convert,.pane-switch,.work,.page,.inspector,.summary,.item,.block,.row,.dialog,.menu,.table,.kv,.seg,.checks,.toolbar,.queue-controls,.section__head,.audio-options,.audio-file,.dialog__actions,.item__main,.details,.nav,.banner,.drop";
+    const groups = ".app,.main,.convert,.pane-switch,.work,.page,.inspector,.summary,.item,.block,.row,.dialog,.menu,.table,.kv,.seg,.checks,.toolbar,.queue-controls,.section__head,.audio-file,.audio-file__source,.dialog__actions,.item__main,.details,.nav,.banner,.drop";
     for (const e of [document.documentElement, ...nodes(groups + ",button,.chip,.field,.item__actions")]) {
       const dx = e.scrollWidth - e.clientWidth;
       if (dx > 1) issues.add(label(e) + " overflow " + dx + "px");
@@ -84,7 +84,8 @@ test("render and inspect FrameEase layouts", async ({context}, info) => {
           c.locale = locale; c.theme = theme;
         }), [locale, theme] as const);
         await snap("queue");
-        await page.locator('.item[data-state="failed"]').evaluate(e => e.scrollIntoView({block:"center"}));
+        await page.locator('[data-issue="failed"]').press("Enter");
+        await expect(page.locator('.item[data-state="failed"]')).toBeFocused();
         await snap("errors");
         await page.locator(".work").evaluate(e => e.scrollTop = 0);
         const nav = page.locator(".nav__item");
@@ -116,13 +117,53 @@ test("render and inspect FrameEase layouts", async ({context}, info) => {
           window.__fe.setState({ staged: [{path: media.path, info: media, loading: false, preview: null, error: null}] });
         }, media);
         await snap("staged");
+        await page.evaluate(() => window.__fe.setState(s => ({ status: { ...s.status!, paused: true } })));
+        await snap("paused");
+        await page.evaluate(() => window.__fe.setState(s => ({ status: { ...s.status!, paused: false } })));
         await page.locator(".toolbar button:last-child").click();
         await page.locator(".dialog").waitFor();
         await snap("trial");
         await page.keyboard.press("Escape");
         await page.locator(".dialog").waitFor({state:"hidden"});
-        for (const [index, view] of ["trim","mux","audio","info","settings"].entries()) {
+        for (const [index, view] of ["audio","trim","mux","info","settings"].entries()) {
           await nav.nth(index + 1).click();
+          if (view === "audio") {
+            await expect(page.locator(".drop")).toBeVisible();
+            await snap("audio-empty");
+            await page.waitForFunction(() => !!window.__fe.getState().dropHandler);
+            await page.evaluate(() => window.__fe.getState().dropHandler?.([
+              "/samples/Studio recording - chapter 001.mp4", "/samples/" + "Stereo sound field - ".repeat(5) + "002.mkv",
+            ]));
+            await expect(page.locator(".audio-file").first()).toContainText("001.mp4");
+            await snap("audio");
+            if (split) {
+              await output.click();
+              await snap("audio-output");
+            }
+            await page.getByRole("radio", { name: locale === "en" ? "Lossless" : "无损压缩", exact: true }).click();
+            await expect(page.getByRole("radio", { name: "WavPack" })).toBeChecked();
+            await snap("audio-lossless");
+            await page.locator(".inspector").evaluate(e => e.scrollTop = e.scrollHeight);
+            await snap("audio-summary");
+            if (split) await page.locator(".pane-switch button").first().click();
+            await captureAudioJobs(page);
+            await page.locator(".start-bar button").click();
+            await page.locator('.work [data-state="done"] [aria-expanded]').first().click();
+            await page.locator(".work").evaluate(e => e.scrollTop = e.scrollHeight);
+            const toast = page.locator('[data-sonner-toast][data-visible="true"]').first();
+            await expect(toast).toBeVisible();
+            if (width < tablet) {
+              await expect.poll(async () => {
+                const box = await toast.boundingBox();
+                return box && box.y + box.height;
+              }).toBeLessThanOrEqual((await page.locator(".nav").boundingBox())!.y);
+            } else if (!split) {
+              const box = (await toast.boundingBox())!;
+              expect(box.x + box.width).toBeLessThanOrEqual((await page.locator(".inspector").boundingBox())!.x);
+            }
+            await snap("audio-queue");
+            continue;
+          }
           if (view !== "settings") {
             await page.waitForFunction(() => !!window.__fe.getState().dropHandler);
             await page.evaluate(() => window.__fe.getState().dropHandler?.(["/samples/Studio recording - chapter 001.mp4"]));

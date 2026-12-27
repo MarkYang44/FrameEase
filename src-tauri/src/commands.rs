@@ -254,7 +254,10 @@ pub async fn probe_files(state: State<'_, AppState>, paths: Vec<String>) -> Res<
 }
 
 #[tauri::command]
-pub async fn scan_inputs(state: State<'_, AppState>, paths: Vec<String>, recursive: bool) -> Res<ScanResult> {
+pub async fn scan_inputs(
+    state: State<'_, AppState>, paths: Vec<String>, recursive: bool,
+    include_audio: Option<bool>, output_dir: Option<PathBuf>,
+) -> Res<ScanResult> {
     let cfg = lock(&state.config).clone();
     let mut exclude_dirs = Vec::new();
     if let (OutputDir::Custom, Some(d)) = (cfg.defaults.output.dir, cfg.defaults.output.custom_dir.clone()) {
@@ -264,7 +267,8 @@ pub async fn scan_inputs(state: State<'_, AppState>, paths: Vec<String>, recursi
     if !cfg.defaults.output.subfolder.trim().is_empty() {
         names.push(cfg.defaults.output.subfolder.trim().to_string());
     }
-    let opts = ScanOptions { recursive, exclude_dirs, exclude_dir_names: names };
+    exclude_dirs.extend(output_dir);
+    let opts = ScanOptions { recursive, include_audio: include_audio.unwrap_or(false), exclude_dirs, exclude_dir_names: names };
     let list: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
     tauri::async_runtime::spawn_blocking(move || scan::scan_inputs(&list, &opts)).await.map_err(|e| e.to_string())
 }
@@ -577,9 +581,15 @@ pub async fn trial_run(state: State<'_, AppState>, args: TrialArgs) -> Res<Trial
     if let Some(old) = lock(&state.trial_cancel).replace(token.clone()) {
         old.cancel();
     }
+    // All trials share the same output and pass logs. Let the previous writer
+    // exit before reusing them, including when a cancelled self-test finishes.
+    let _workspace = state.trial_workspace.lock().await;
     let req = TrialRequest { input: PathBuf::from(&args.path), settings: args.settings, start: args.start, duration: args.duration, metrics: args.metrics };
     let mut tested = false;
     loop {
+        if token.is_cancelled() {
+            return Err("cancelled".into());
+        }
         let caps = e.caps();
         match trial::run_trial(&backend, &caps, &req, &work, &token).await {
             Ok(r) => return Ok(r),

@@ -198,15 +198,16 @@ pub enum AudioCodec {
     Opus,
     Mp3,
     Flac,
+    Alac,
+    Wavpack,
 }
 
 impl AudioCodec {
     pub fn encoder(self) -> &'static str {
         match self {
-            AudioCodec::Aac => "aac",
             AudioCodec::Opus => "libopus",
             AudioCodec::Mp3 => "libmp3lame",
-            AudioCodec::Flac => "flac",
+            other => other.probe_name(),
         }
     }
     pub fn probe_name(self) -> &'static str {
@@ -215,10 +216,12 @@ impl AudioCodec {
             AudioCodec::Opus => "opus",
             AudioCodec::Mp3 => "mp3",
             AudioCodec::Flac => "flac",
+            AudioCodec::Alac => "alac",
+            AudioCodec::Wavpack => "wavpack",
         }
     }
     pub fn is_lossless(self) -> bool {
-        matches!(self, AudioCodec::Flac)
+        matches!(self, AudioCodec::Flac | AudioCodec::Alac | AudioCodec::Wavpack)
     }
 }
 
@@ -417,6 +420,8 @@ pub struct AudioSpec {
     pub input: PathBuf,
     pub stream_index: u32,
     pub codec: AudioCodec,
+    /// Omitted for lossless exports. Existing jobs store an integer bitrate.
+    #[serde(default)]
     pub bitrate_kbps: u32,
     pub output: OutputSettings,
 }
@@ -424,7 +429,8 @@ pub struct AudioSpec {
 impl AudioSpec {
     pub fn extension(&self) -> &'static str {
         match self.codec {
-            AudioCodec::Aac => "m4a",
+            AudioCodec::Aac | AudioCodec::Alac => "m4a",
+            AudioCodec::Wavpack => "wv",
             other => other.probe_name(),
         }
     }

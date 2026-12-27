@@ -227,7 +227,30 @@ pub async fn verify(expected: &Expected, ctx: &VerifyCtx<'_>, mut on_progress: i
 
     // 6. Lossless: every decoded frame must hash identically to the source.
     let duration = expected.duration;
-    if let Some(src_opts) = &expected.lossless_source_opts {
+    if let Some(index) = expected.lossless_audio_index {
+        // Hash decoded samples, not container packets. Interleaved f64 preserves all
+        // supported integer and floating point samples, regardless of packet boundaries.
+        let source = ctx.source.audio.iter().find(|track| track.index == index);
+        let format_ok = source.zip(out.audio.first()).is_some_and(|(a, b)| {
+            a.sample_rate.is_some() && a.sample_rate == b.sample_rate && a.channels == b.channels
+                && a.channel_layout.as_ref().is_none_or(|layout| b.channel_layout.as_ref() == Some(layout))
+        });
+        let hashes = ctx.work_dir.join("audio.sha256");
+        let args = vec![
+            "-xerror".into(), "-abort_on".into(), "empty_output_stream".into(),
+            "-i".into(), ff_path(&ctx.source.path), "-i".into(), ff_path(ctx.output),
+            "-map".into(), format!("0:{index}"), "-map".into(), "1:a:0".into(),
+            "-c:a".into(), "pcm_f64le".into(), "-f".into(), "streamhash".into(),
+            "-hash".into(), "sha256".into(), "-y".into(), ff_path(&hashes),
+        ];
+        let decoded = run_long(ctx, args, duration, 0.3, 0.7, &mut on_progress).await?;
+        let values = read_hash_column(&hashes);
+        let _ = std::fs::remove_file(hashes);
+        let same = decoded == Outcome::Success && format_ok && values.len() == 2
+            && values[0].starts_with("SHA256=") && values[0].len() == 71 && values[0] == values[1];
+        checks.push(decode_check(decoded));
+        checks.push(check("audioSamples", same, "PCM SHA-256", if same { "identical" } else { "mismatch" }));
+    } else if let Some(src_opts) = &expected.lossless_source_opts {
         let src_hashes = ctx.work_dir.join("source.framemd5");
         let out_hashes = ctx.work_dir.join("output.framemd5");
         let mut a: Vec<String> = src_opts.clone();

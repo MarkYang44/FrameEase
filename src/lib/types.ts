@@ -44,6 +44,7 @@ export interface VideoSettings {
 
 export type AudioMode = "copy" | "transcode" | "none";
 export type AudioCodec = "aac" | "opus" | "mp3" | "flac";
+export type AudioFileCodec = AudioCodec | "alac" | "wavpack";
 export type TrackSelection = "all" | "first" | "list";
 export type IncompatiblePolicy = "ask" | "transcode" | "drop";
 
@@ -120,7 +121,7 @@ export interface ExtractSpec {
 export type JobSpec =
   | { kind: "convert"; input: string; settings: JobSettings }
   | ({ kind: "mux" } & MuxSpec)
-  | { kind: "audio"; input: string; streamIndex: number; codec: Exclude<AudioCodec, "flac">; bitrateKbps: number; output: OutputSettings }
+  | { kind: "audio"; input: string; streamIndex: number; codec: AudioFileCodec; bitrateKbps?: number; output: OutputSettings }
   | ({ kind: "extract" } & ExtractSpec);
 
 export type JobState = "waiting" | "needsInput" | "probing" | "encoding" | "muxing" | "verifying" | "done" | "cancelled" | "failed";
@@ -330,6 +331,7 @@ export interface AudioStream {
   channelLayout: string | null;
   sampleRate: number | null;
   sampleFmt: string | null;
+  bitsPerSample?: number | null;
   bitRate: number | null;
   duration: number | null;
   language: string | null;

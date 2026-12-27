@@ -1,10 +1,12 @@
 import { useEffect } from "react";
-import { Toaster } from "sonner";
+import { toast, Toaster } from "sonner";
+import { modalOpen } from "./components/ui";
 import appIcon from "../src-tauri/icons/64x64.png";
 import { Music, Film, Info, Layers, Scissors, Settings2, Wand2 } from "lucide-react";
 import { inTauri, onFileDrop, pickPaths, viaBridge, VIDEO_EXTENSIONS } from "./lib/api";
 import { t, useLocale } from "./lib/i18n";
-import { type View, useStore } from "./lib/store";
+import { useShallow } from "zustand/react/shallow";
+import { queueCounts, selectOrdered, type View, useStore } from "./lib/store";
 import { AudioView, pickAudio, isAudioFile } from "./views/AudioView";
 import { ConvertView } from "./views/ConvertView";
 import { CloseDialog, SettingsView, SetupView } from "./views/SettingsView";
@@ -12,31 +14,40 @@ import { InfoView, MuxView, TrimView } from "./views/Tools";
 
 const NAV: { view: View; icon: typeof Film; key: string }[] = [
   { view: "convert", icon: Wand2, key: "nav.convert" },
+  { view: "audio", icon: Music, key: "nav.audio" },
   { view: "trim", icon: Scissors, key: "nav.trim" },
   { view: "mux", icon: Layers, key: "nav.mux" },
-  { view: "audio", icon: Music, key: "nav.audio" },
   { view: "info", icon: Info, key: "nav.info" },
 ];
 
 function Nav() {
   const view = useStore((st) => st.view);
-  const running = useStore((st) => st.status?.running ?? 0);
+  const audio = useStore(useShallow(st => queueCounts(selectOrdered(st).filter(j => j.spec.kind === "audio"))));
+  const video = useStore(useShallow(st => queueCounts(selectOrdered(st).filter(j => j.spec.kind !== "audio"))));
   const setView = useStore((st) => st.setView);
   const version = useStore((st) => st.app?.version);
-  const item = (v: View, Icon: typeof Film, label: string, badge?: number) => (
-    <button key={v} type="button" className="nav__item" aria-label={label} aria-current={view === v ? "page" : undefined} onClick={() => setView(v)} title={label}>
-      <Icon size={19} strokeWidth={1.7} />
-      <span className="nav__label">{label}</span>
-      {badge ? <span className="nav__badge">{badge}</span> : null}
-    </button>
-  );
+  const item = (v: View, Icon: typeof Film, label: string) => {
+    const counts = v === "convert" ? video : v === "audio" ? audio : null;
+    const issues = counts ? counts.failed + counts.needsInput : 0;
+    const badge = issues || counts?.running;
+    const description = counts && (["running", "needsInput", "failed"] as const)
+      .filter(k => counts[k]).map(k => t(`queue.${k}`, { n: counts[k] })).join(t("common.listSeparator"));
+    return (
+      <button key={v} type="button" className="nav__item" aria-label={label} aria-description={description || undefined}
+        aria-current={view === v ? "page" : undefined} onClick={() => setView(v)} title={description ? label + " · " + description : label}>
+        <Icon size={19} strokeWidth={1.7} />
+        <span className="nav__label">{label}</span>
+        {badge ? <span aria-hidden className="nav__badge" data-issues={!!issues}>{badge > 99 ? "99+" : badge}</span> : null}
+      </button>
+    );
+  };
   return (
     <nav className="nav" aria-label={t("nav.label")}>
       <div className="nav__brand" aria-hidden>
         <img src={appIcon} alt="" />
         <span>FrameEase</span>
       </div>
-      {NAV.map((n) => item(n.view, n.icon, t(n.key), n.view === "convert" ? running : undefined))}
+      {NAV.map((n) => item(n.view, n.icon, t(n.key)))}
       <div className="nav__spacer" />
       {item("settings", Settings2, t("nav.settings"))}
       {version ? (
@@ -62,15 +73,14 @@ export default function App() {
   useEffect(() => {
     let off: (() => void) | undefined;
     onFileDrop({
-      over: () => useStore.setState({ dropActive: true }),
+      over: () => useStore.setState({ dropActive: !modalOpen() }),
       leave: () => useStore.setState({ dropActive: false }),
       drop: (paths) => {
         useStore.setState({ dropActive: false });
         const st = useStore.getState();
-        if (st.init.kind !== "ready") return;
+        if (st.init.kind !== "ready" || modalOpen()) return;
         if (st.view === "convert" && paths.length && paths.every(isAudioFile)) {
-          st.setView("audio");
-          useStore.setState({ pendingAudio: paths });
+          useStore.setState({ view: "audio", pendingAudio: paths });
         } else if (st.dropHandler) st.dropHandler(paths);
         else {
           if (st.view !== "convert") st.setView("convert");
@@ -84,12 +94,12 @@ export default function App() {
   useEffect(() => {
     const onKey = async (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
-      if (!mod) return;
+      if (!mod || e.defaultPrevented || e.repeat || modalOpen()) return;
       const st = useStore.getState();
-      if (e.key === "o" && st.init.kind === "ready") {
+      if (e.key.toLowerCase() === "o" && st.init.kind === "ready") {
         e.preventDefault();
         if (st.view === "audio") {
-          const paths = await pickAudio();
+          const paths = await (e.shiftKey ? pickPaths({ directory: true, multiple: true }) : pickAudio());
           if (paths.length) st.dropHandler?.(paths);
           return;
         }
@@ -101,7 +111,7 @@ export default function App() {
         st.setView("settings");
       } else if (e.key === "Enter" && st.view === "convert" && st.staged.some((s) => s.info)) {
         e.preventDefault();
-        st.startStaged();
+        st.startStaged().catch(err => toast.error(String(err)));
       }
     };
     window.addEventListener("keydown", onKey);
@@ -136,7 +146,9 @@ export default function App() {
         </div>
         <CloseDialog />
       </div>
-      <Toaster position="bottom-right" theme={theme === "light" || theme === "dark" ? theme : "system"} closeButton richColors />
+      <Toaster position="bottom-right" theme={theme === "light" || theme === "dark" ? theme : "system"} closeButton richColors
+        offset={{ right: "var(--toast-right)", bottom: "var(--toast-bottom)" }}
+        mobileOffset={{ bottom: "var(--toast-bottom)" }} />
     </>
   );
 }

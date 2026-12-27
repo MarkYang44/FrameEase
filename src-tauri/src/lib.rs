@@ -78,6 +78,7 @@ pub struct AppState {
     pub backend: Mutex<Option<FfmpegPaths>>,
     pub probe_cache: Mutex<ProbeCache>,
     pub trial_cancel: Mutex<Option<CancellationToken>>,
+    pub trial_workspace: tokio::sync::Mutex<()>,
     pub quitting: AtomicBool,
 }
 
@@ -91,6 +92,7 @@ impl Default for AppState {
             backend: Mutex::new(None),
             probe_cache: Mutex::new(HashMap::new()),
             trial_cancel: Mutex::new(None),
+            trial_workspace: tokio::sync::Mutex::new(()),
             quitting: AtomicBool::new(false),
         }
     }

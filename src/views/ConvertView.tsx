@@ -1,81 +1,42 @@
 import { useState } from "react";
 import { toast } from "sonner";
-import { FilePlus2, FolderPlus, FlaskConical, Film } from "lucide-react";
+import { FlaskConical } from "lucide-react";
 import { api, pickPaths, VIDEO_EXTENSIONS } from "../lib/api";
 import { bytes, clock, codecLabel, fileName, fps, middleTruncate } from "../lib/format";
 import { notice, t } from "../lib/i18n";
 import { offerAac, type Staged, useStore } from "../lib/store";
-import { Button, Check, Chip } from "../components/ui";
+import { Button, Chip } from "../components/ui";
 import { Inspector } from "./Inspector";
-import { QueueSection, StagedRowActions } from "./Queue";
+import { MediaWorkspace } from "./MediaWorkspace";
+import { StagedRowActions } from "./Queue";
 import { TrialDialog } from "./Trial";
 
 export function ConvertView() {
   const staged = useStore((st) => st.staged);
-  const order = useStore((st) => st.order);
-  const config = useStore((st) => st.config);
   const addPaths = useStore((st) => st.addPaths);
-  const setConfig = useStore((st) => st.setConfig);
-  const [showOutput, setShowOutput] = useState(false);
   const [trialOpen, setTrialOpen] = useState(false);
 
-  const addFiles = async () => addPaths(await pickPaths({ multiple: true, filters: [{ name: t("common.video"), extensions: VIDEO_EXTENSIONS }, { name: t("common.allFiles"), extensions: ["*"] }] }));
-  const addFolder = async () => addPaths(await pickPaths({ directory: true, multiple: true }));
-  const empty = staged.length === 0 && order.length === 0;
-
-  const recursive = (
-    <Check checked={config?.recursiveScan ?? false} onChange={(c) => setConfig((x) => void (x.recursiveScan = c))}>
-      {t("add.recursive")}
-    </Check>
-  );
-
   return (
-    <div className="convert" data-pane={showOutput ? "output" : "queue"}>
-      <div className="pane-switch" role="group" aria-label={t("nav.convert")}>
-        <button type="button" aria-pressed={!showOutput} onClick={() => setShowOutput(false)}>{t("queue.title")}</button>
-        <button type="button" aria-pressed={showOutput} onClick={() => setShowOutput(true)}>{t("ins.output")}</button>
-      </div>
-      <div className="work">
-        {empty ? (
-          <div className="drop">
-            <div>
-              <Film size={34} strokeWidth={1.4} />
-              <div className="drop__title">{t("add.dropTitle")}</div>
-              <p className="drop__hint">{t("add.dropHint")}</p>
-              <div className="row row--wrap" style={{ justifyContent: "center" }}>
-                <Button variant="primary" onClick={addFiles}>
-                  {t("add.files")}
-                </Button>
-                <Button onClick={addFolder}>{t("add.folder")}</Button>
-              </div>
-              {recursive}
-            </div>
-          </div>
-        ) : (
-          <>
-            <div className="toolbar">
-              <Button variant={staged.length ? "default" : "primary"} onClick={addFiles}>
-                <FilePlus2 size={15} /> {t("add.files")}
-              </Button>
-              <Button onClick={addFolder}>
-                <FolderPlus size={15} /> {t("add.folder")}
-              </Button>
-              {recursive}
-              <span className="toolbar__grow" />
-              {staged.some((s) => s.info) && (
-                <Button variant="ghost" onClick={() => setTrialOpen(true)}>
-                  <FlaskConical size={15} /> {t("staged.trial")}
-                </Button>
-              )}
-            </div>
-            {staged.length > 0 && <StagedSection />}
-            <QueueSection />
-          </>
+    <>
+      <MediaWorkspace
+        kind="convert"
+        count={staged.length}
+        pickFiles={() => pickPaths({ multiple: true, filters: [
+          { name: t("common.video"), extensions: VIDEO_EXTENSIONS },
+          { name: t("common.allFiles"), extensions: ["*"] },
+        ] })}
+        addPaths={addPaths}
+        inspector={<Inspector />}
+        toolbar={staged.some(s => s.info) && (
+          <Button variant="ghost" onClick={e => { e.currentTarget.focus(); setTrialOpen(true); }}>
+            <FlaskConical size={15} /> {t("staged.trial")}
+          </Button>
         )}
-      </div>
-      <Inspector />
+      >
+        {staged.length > 0 && <StagedSection />}
+      </MediaWorkspace>
       <TrialDialog open={trialOpen} onClose={() => setTrialOpen(false)} />
-    </div>
+    </>
   );
 }
 
@@ -83,10 +44,13 @@ function StagedSection() {
   const staged = useStore((st) => st.staged);
   const clear = useStore((st) => st.clearStaged);
   const start = useStore((st) => st.startStaged);
+  const submitting = useStore(st => st.submitting);
+  const paused = useStore(st => st.status?.paused);
   const settings = useStore((st) => st.settings);
   const ready = staged.filter((s) => s.info).length;
   const withIssues = staged.filter((s) => s.preview && !s.preview.ok && s.preview.issues.length).length;
   const useAac = useStore(offerAac);
+  const startLabel = paused ? (useAac ? "staged.queueAac" : "staged.queue") : (useAac ? "staged.startAac" : "staged.start");
   // Fixes offered for any staged file, applied to the shared settings in one click.
   const fixes = Array.from(new Set(staged.flatMap((s) => s.preview?.issues.flatMap((i) => i.fixes.map((f) => f.id)) ?? [])));
 
@@ -118,10 +82,12 @@ function StagedSection() {
         ))}
       </div>
       <div className="start-bar">
-        <Button variant="primary" size="lg" disabled={ready === 0} onClick={() => start().catch((e) => toast.error(String(e)))}>
-          {t(useAac ? "staged.startAac" : "staged.start", { n: ready })}
+        <Button variant="primary" size="lg" disabled={!ready || submitting} onClick={() => start().catch((e) => toast.error(String(e)))}>
+          {submitting ? t("staged.submitting") : t(startLabel, { n: ready })}
         </Button>
-        <span className="small muted grow">{t(useAac ? "staged.aacHint" : "staged.startHint")}</span>
+        <span className="small muted grow">
+          {paused && t("staged.pausedHint")} {useAac ? t("staged.aacHint") : !paused && t("staged.startHint")}
+        </span>
       </div>
       {fixes.length > 0 && (
         <div className="row row--wrap" style={{ marginTop: "var(--space-10)" }}>

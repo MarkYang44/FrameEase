@@ -14,9 +14,15 @@ pub const VIDEO_EXTS: &[&str] = &[
     "av1", "rm", "rmvb", "dv", "nut",
 ];
 
+pub const AUDIO_EXTS: &[&str] = &[
+    "wav", "flac", "aif", "aiff", "mp3", "m4a", "aac", "opus", "ogg", "oga", "wma", "mka", "alac", "caf", "ac3", "amr", "wv",
+];
+
 #[derive(Debug, Clone, Default)]
 pub struct ScanOptions {
     pub recursive: bool,
+    /// The audio workspace accepts video soundtracks as well as standalone audio.
+    pub include_audio: bool,
     /// Output folders to skip (matched by identity).
     pub exclude_dirs: Vec<PathBuf>,
     /// Folder names to skip anywhere (e.g. the default output subfolder).
@@ -140,7 +146,8 @@ fn scan_dir(dir: &Path, opts: &ScanOptions, res: &mut ScanResult, seen: &mut Has
     for (_, path) in files {
         if fsx::is_owned_temp(&path) {
             res.skipped_temp += 1;
-        } else if is_video_ext(&path) {
+        } else if is_video_ext(&path) || (opts.include_audio && path.extension().and_then(|s| s.to_str())
+            .is_some_and(|ext| AUDIO_EXTS.contains(&ext.to_ascii_lowercase().as_str()))) {
             push_unique(&path, res, seen);
         } else {
             res.skipped_non_video += 1;
@@ -200,12 +207,29 @@ mod tests {
         let d = fixture();
         let opts = ScanOptions {
             recursive: true,
+            include_audio: false,
             exclude_dirs: vec![d.path().join("custom-out")],
             exclude_dir_names: vec!["FrameEase 输出".into()],
         };
         let r = scan_inputs(&[d.path().to_path_buf()], &opts);
         assert_eq!(names(&r), vec!["第2集.MKV", "第10集.mp4", "旅行 vlog.mov"]);
         assert_eq!(r.skipped_output_dirs, 2);
+    }
+
+    #[test]
+    fn audio_scan_includes_soundtracks_and_skips_generated_audio() {
+        let d = tempfile::tempdir().unwrap();
+        touch(&d.path().join("clip.mov"));
+        touch(&d.path().join("sound.FLAC"));
+        touch(&d.path().join("album/track.wv"));
+        touch(&d.path().join("out/export.m4a"));
+        let paths = [d.path().to_path_buf()];
+        let mut opts = ScanOptions { recursive: true, exclude_dirs: vec![d.path().join("out")], ..Default::default() };
+        assert_eq!(names(&scan_inputs(&paths, &opts)), vec!["clip.mov"]);
+        opts.include_audio = true;
+        let result = scan_inputs(&paths, &opts);
+        assert_eq!(names(&result), vec!["clip.mov", "sound.FLAC", "track.wv"]);
+        assert_eq!(result.skipped_output_dirs, 1);
     }
 
     #[test]

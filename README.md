@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 # FrameEase
 
-A local video compression and conversion toolkit for **macOS and Windows**, powered by FFmpeg.
+A local video and audio compression toolkit for **macOS and Windows**, powered by FFmpeg.
 
 Compress a batch, compare a short trial, trim a clip, or reorganize tracks. FrameEase keeps source files intact and checks outputs before marking jobs complete.
 
@@ -12,7 +12,7 @@ Compress a batch, compare a short trial, trim a clip, or reorganize tracks. Fram
 ![macOS and Windows](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-555)
 [![MIT License](https://img.shields.io/badge/license-MIT-3457D5)](LICENSE)
 
-[Download v0.1.5](https://github.com/MarkYang44/FrameEase/releases/tag/v0.1.5) · [Quick start](#quick-start) · [Development](#development) · [Documentation](#documentation)
+[Download v0.1.6](https://github.com/MarkYang44/FrameEase/releases/tag/v0.1.6) · [Quick start](#quick-start) · [Development](#development) · [Documentation](#documentation)
 
 ## Overview
 
@@ -36,7 +36,8 @@ Browser previews with synthetic queue data, captured from the current interface.
 | Workflow | What it does |
 | --- | --- |
 | **Compress and convert** | H.264, HEVC, and AV1; quality presets, encoder-specific quality values, target bitrate or file size, and two-pass encoding where supported. |
-| **Audio compression** | Open **Audio** to batch-compress audio files or export a selected video soundtrack as AAC (M4A), MP3 or Opus at 64–320 kbps. Multichannel tracks are mixed down to stereo. Originals are kept. |
+| **Audio compression** | Drop files or folders into **Audio** or select a soundtrack from a video. Choose AAC (M4A), MP3 or Opus at 64–320 kbps for lossy stereo output. |
+| **Lossless audio** | Choose FLAC or Apple Lossless (M4A) for 16-bit or 24-bit integer audio, or WavPack for 32-bit and floating-point sources. FrameEase checks decoded samples, sample rate and channels before saving. Lossless export can increase file size and cannot restore lost detail. |
 | **AI interpolation** | In lossy mode, select **RIFE AI interpolation** and choose 30 or 60 fps (default). Use single-pass encoding with progressive, limited-range 8-bit SDR YUV 4:2:0 footage. The worker uses RIFE v4.6, detects repeated frames and avoids blending across detected cuts. Preview fast motion for artifacts before queuing. |
 | **Lossless encoding** | Enable only encoder/pixel-format combinations that pass self-tests, then compare every decoded output frame with the source. FFV1 archival output uses MKV. |
 | **Stream copy** | Remux or select tracks without re-encoding. Copied tracks are checked by their data hashes. |
@@ -76,6 +77,8 @@ Packages are not signed with a paid developer certificate. On macOS, after the f
 3. Choose the output codec, processing mode, quality, and destination on the right.
 4. Resolve any compatibility notices. Use **Trial encode** to compare a short segment before committing to a batch.
 5. Click **Start processing**. Open or reveal results after verification finishes.
+
+**Pause all** holds new video and audio jobs until you choose **Resume all**. Click **Needs input** or **Failed** in the queue header to jump to the first affected file. Changing files or segments in **Trial encode** clears the previous comparison.
 
 Switch language at **Settings → Appearance → Language**. Use **Trim**, **Tracks**, and **Info** for the other tools.
 

@@ -28,3 +28,35 @@ export async function loadSample(page: Page) {
   }, media);
   return media;
 }
+
+// Keep all sample jobs in the browser's mock store. No desktop bridge or files.
+export async function captureAudioJobs(page: Page) {
+  await page.evaluate(async () => {
+    const url = performance.getEntriesByType("resource").map(r => r.name).find(u => new URL(u).pathname === "/src/lib/api.ts");
+    const { api } = await import(url!);
+    api.enqueue = async (specs: import("../../src/lib/types").JobSpec[]) => {
+      const state = window.__fe.getState();
+      const done = Object.values(state.jobs).find(j => j.state === "done")!;
+      const jobs = { ...state.jobs };
+      const ids = specs.map((spec, i) => {
+        if (spec.kind !== "audio") throw Error("Expected an audio export");
+        const id = "sample-audio-" + i;
+        const name = spec.input.split("/").pop()!;
+        const output = "/samples/out/" + name.split(".")[0] + (spec.codec === "wavpack" ? ".wv" : ".m4a");
+        jobs[id] = {
+          ...done, id, spec, name, output, plannedOutput: output, source: null, elapsedMs: 2400,
+          outputSize: 5300000, plan: null, logPath: null,
+          verify: { ok: true, checks: [{ name: "audioSamples", ok: true, expected: "PCM SHA-256", actual: "identical" }] },
+        };
+        return id;
+      });
+      window.__fe.setState({ jobs, order: [...state.order, ...ids] });
+      return ids;
+    };
+    api.remove = async (ids: string[]) => {
+      sessionStorage.setItem("removed-jobs", JSON.stringify(ids));
+      window.__fe.setState(st => ({order: st.order.filter(id => !ids.includes(id))}));
+      return ids.length;
+    };
+  });
+}

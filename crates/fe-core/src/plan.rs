@@ -111,6 +111,8 @@ pub struct Expected {
     pub hash_streams: Vec<StreamCopy>,
     /// Lossless: compare decoded frames with the source read using these input options.
     pub lossless_source_opts: Option<Vec<String>>,
+    /// Absolute stream index for a sample-exact standalone audio export.
+    pub lossless_audio_index: Option<u32>,
     pub source_video_index: Option<u32>,
 }
 
@@ -1334,6 +1336,7 @@ pub fn plan_convert(settings: &JobSettings, media: &MediaInfo, env: &PlanEnv) ->
             duration: out_duration,
             hash_streams: hashes,
             lossless_source_opts: lossless_opts,
+            lossless_audio_index: None,
             source_video_index: Some(v.index),
         },
         summary,
@@ -1385,13 +1388,24 @@ pub fn stream_kind(media: &MediaInfo, index: u32) -> Option<(&'static str, Strin
     media.subtitles.iter().find(|s| s.index == index).map(|s| ("subtitle", s.codec.clone()))
 }
 
-/// Standalone lossy audio export. Map only the selected stream, excluding cover art.
+/// Standalone audio export. Map only the selected stream, excluding cover art.
 pub fn plan_audio_file(spec: &AudioSpec, media: &MediaInfo, env: &PlanEnv) -> Result<EncodePlan, Notice> {
     let track = media.audio.iter().find(|a| a.index == spec.stream_index)
         .ok_or_else(|| Notice::new("audioTrackMissing"))?;
     let kbps = spec.bitrate_kbps;
-    if !matches!(kbps, 64 | 96 | 128 | 160 | 192 | 256 | 320) || spec.codec.is_lossless() {
+    let lossless = spec.codec.is_lossless();
+    if !lossless && !matches!(kbps, 64 | 96 | 128 | 160 | 192 | 256 | 320) {
         return Err(Notice::new("audioSettingsInvalid"));
+    }
+    if lossless {
+        // The normal FLAC and Apple Lossless encoders quantize floats and 32-bit integers.
+        let fmt = track.sample_fmt.as_deref().unwrap_or_default().trim_end_matches('p');
+        if matches!(fmt, "dbl" | "s64") || track.bits_per_sample.is_some_and(|n| n > 32) {
+            return Err(Notice::new("audioPrecisionUnsupported"));
+        }
+        if spec.codec != AudioCodec::Wavpack && (fmt == "flt" || track.bits_per_sample.is_some_and(|n| n > 24) || track.channels > 8) {
+            return Err(Notice::new("audioNeedsWavPack"));
+        }
     }
     let encoder = spec.codec.encoder();
     if !env.caps.has_audio_encoder(encoder) {
@@ -1400,35 +1414,47 @@ pub fn plan_audio_file(spec: &AudioSpec, media: &MediaInfo, env: &PlanEnv) -> Re
     let mut args = head();
     args.extend(["-xerror".into(), "-i".into(), ff_path(&media.path), "-map".into(), format!("0:{}", track.index)]);
     args.extend(strs(&["-vn", "-sn", "-dn", "-map_chapters", "-1", "-c:a", encoder]));
-    args.extend(["-b:a".into(), format!("{kbps}k")]);
-    if track.channels > 2 {
-        args.extend(strs(&["-ac", "2"]));
+    if !lossless {
+        args.extend(["-b:a".into(), format!("{kbps}k")]);
+        if track.channels > 2 {
+            args.extend(strs(&["-ac", "2"]));
+        }
     }
     if !spec.output.keep_metadata {
         args.extend(strs(&["-map_metadata", "-1"]));
     }
-    let muxer = if spec.codec == AudioCodec::Aac { "ipod" } else { spec.extension() };
+    let muxer = if spec.extension() == "m4a" { "ipod" } else { spec.extension() };
     args.extend(["-f".into(), muxer.into(), ff_path(env.temp_output)]);
     let duration = track.duration.or(media.duration);
-    let estimate = duration.map(|d| (d * f64::from(kbps) * 125.0) as u64);
+    let estimate = duration.filter(|_| !lossless).map(|d| (d * f64::from(kbps) * 125.0) as u64);
+    // The disk guard needs a conservative PCM budget even when the final size is unknown.
+    let upper = if lossless {
+        duration.map(|d| (d * f64::from(track.sample_rate.unwrap_or(192_000)) * f64::from(track.channels) * 5.0) as u64)
+    } else {
+        estimate.map(|n| n.saturating_mul(2))
+    }.unwrap_or_else(|| media.size.saturating_mul(2));
+    let verify_weight = if lossless { 0.4 } else { 0.15 };
     let codec = spec.codec.probe_name();
     Ok(EncodePlan {
         rife: None,
-        passes: vec![Pass { args, label: None, weight: 0.85, stage: JobState::Encoding }],
+        passes: vec![Pass { args, label: None, weight: 1.0 - verify_weight, stage: JobState::Encoding }],
         prep: vec![],
         expected: Expected {
             video: None, container: None, subtitles: 0, duration,
             audio: vec![ExpectedAudio { source_index: track.index, codec: codec.into(), copied: false }],
             hash_streams: vec![], lossless_source_opts: None, source_video_index: None,
+            lossless_audio_index: lossless.then_some(track.index),
         },
         summary: PlanSummary {
             kind: "audio".into(), video: "none".into(), audio: codec.into(), subtitles: "none".into(),
-            container: spec.extension().into(), encoder: Some(encoder.into()), quality: Some(format!("bitrate:{kbps}")),
-            est_size: estimate, est_reliability: "estimate".into(), threads: Some(1), ..Default::default()
+            container: spec.extension().into(), encoder: Some(encoder.into()), lossless,
+            quality: Some(if lossless { "lossless".into() } else { format!("bitrate:{kbps}") }),
+            est_size: estimate, est_reliability: if estimate.is_some() { "estimate" } else { "unknown" }.into(),
+            threads: Some(1), ..Default::default()
         },
         duration, encoder: Some(encoder.into()), warnings: vec![],
-        est_upper_bytes: estimate.unwrap_or(media.size).saturating_mul(2).saturating_add(4_000_000),
-        est_memory_mb: 96, hw_encoder: false, verify_weight: 0.15,
+        est_upper_bytes: upper.saturating_add(4_000_000),
+        est_memory_mb: 96, hw_encoder: false, verify_weight,
     })
 }
 
@@ -1495,6 +1521,7 @@ pub fn plan_extract(spec: &ExtractSpec, media: &MediaInfo, env: &PlanEnv) -> Res
             duration,
             hash_streams: if conv.is_none() { vec![StreamCopy { input: 0, source_index: idx, output_index: 0 }] } else { Vec::new() },
             lossless_source_opts: None,
+            lossless_audio_index: None,
             source_video_index: (kind == "video").then_some(idx),
         },
         summary,
@@ -1642,6 +1669,7 @@ pub fn plan_mux(spec: &MuxSpec, main: &MediaInfo, tracks: &[MediaInfo], env: &Pl
             duration,
             hash_streams: hashes,
             lossless_source_opts: None,
+            lossless_audio_index: None,
             source_video_index: Some(v.index),
         },
         summary: PlanSummary {

@@ -873,7 +873,8 @@ impl Inner {
         self.update(id, false, |j| j.source = Some(media.summary()));
         let dir = fsx::output_dir_for(&spec.input, &spec.output);
         let stem = spec.input.file_stem().unwrap_or_default().to_string_lossy();
-        let name = fsx::sanitize_file_name(&format!("{stem}_{}k", spec.bitrate_kbps));
+        let suffix = if spec.codec.is_lossless() { spec.codec.probe_name().to_owned() } else { format!("{}k", spec.bitrate_kbps) };
+        let name = fsx::sanitize_file_name(&format!("{stem}_{suffix}"));
         let desired = fsx::plan_named_output(&spec.input, &dir, &name, spec.extension(), spec.output.conflict, &self.reserved_outputs(id));
         let temp = fsx::temp_path_for(&desired, id);
         let caps = self.caps();
@@ -1289,7 +1290,7 @@ fn manifest_row(j: &Job, status: &str) -> ManifestRow {
     let plan = j.plan.clone().unwrap_or_default();
     let mode = if plan.lossless {
         "无损"
-    } else if !plan.reencode_video {
+    } else if !plan.reencode_video && plan.kind != "audio" {
         "流复制"
     } else {
         "有损"

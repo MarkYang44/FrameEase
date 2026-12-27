@@ -159,6 +159,8 @@ pub struct AudioStream {
     pub channel_layout: Option<String>,
     pub sample_rate: Option<u32>,
     pub sample_fmt: Option<String>,
+    #[serde(default)]
+    pub bits_per_sample: Option<u32>,
     pub bit_rate: Option<u64>,
     pub duration: Option<f64>,
     pub language: Option<String>,
@@ -533,6 +535,8 @@ pub fn parse_probe_json(path: &Path, json: &str) -> Result<MediaInfo, ProbeError
                 channel_layout: str_of(st, "channel_layout"),
                 sample_rate: int_of(st, "sample_rate").map(|n| n as u32),
                 sample_fmt: str_of(st, "sample_fmt"),
+                bits_per_sample: int_of(st, "bits_per_raw_sample").filter(|n| *n > 0)
+                    .or_else(|| int_of(st, "bits_per_sample").filter(|n| *n > 0)).map(|n| n as u32),
                 bit_rate: int_of(st, "bit_rate"),
                 duration: num_of(st, "duration").or_else(|| tag(&tags, "DURATION").and_then(|d| parse_hms(&d))),
                 language: tag(&tags, "language").filter(|l| l != "und"),

@@ -433,6 +433,10 @@ export function HoldButton({ children, onConfirm, ms = 1200, disabled, label }: 
   );
 }
 
+export function modalOpen() {
+  return !!document.querySelector("dialog[open]");
+}
+
 export function Dialog({
   open,
   onClose,
@@ -449,29 +453,54 @@ export function Dialog({
   persistent?: boolean;
 }) {
   const { mounted, state } = usePresence(open, 160);
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (state !== "open") return;
-    const first = ref.current?.querySelector<HTMLElement>("[data-autofocus], button, input, select");
-    first?.focus();
-  }, [state]);
+  const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!mounted || !el) return;
+    // The native top layer makes the rest of the window inert. React can
+    // detach the dialog before close(), so restore the invoker explicitly.
+    const invoker = document.activeElement;
+    el.showModal();
+    el.querySelector<HTMLElement>("[data-autofocus]")?.focus();
+    return () => {
+      el.close();
+      if (invoker instanceof HTMLElement && invoker.isConnected) invoker.focus({ preventScroll: true });
+    };
+  }, [mounted]);
   if (!mounted) return null;
   return (
-    <div
+    <dialog
+      ref={ref}
       className="backdrop"
+      aria-labelledby={titleId}
+      aria-modal="true"
       data-state={state}
+      onCancel={(e) => {
+        e.preventDefault();
+        if (open && !persistent) onClose();
+      }}
       onPointerDown={(e) => {
-        if (e.target === e.currentTarget && !persistent) onClose();
+        if (e.target === e.currentTarget && open && !persistent) onClose();
       }}
       onKeyDown={(e) => {
-        if (e.key === "Escape" && !persistent) onClose();
+        if ((e.metaKey || e.ctrlKey) && e.key === "Enter") e.preventDefault();
+        if (e.key !== "Tab") return;
+        // Keep Tab inside the dialog even in previews with a browser toolbar.
+        const stops = [...e.currentTarget.querySelectorAll<HTMLElement>("button,input,select,textarea,a[href],[tabindex]")]
+          .filter(el => el.tabIndex >= 0 && !el.matches(":disabled") && el.getClientRects().length);
+        const first = stops[0], last = stops.at(-1);
+        if (e.target === (e.shiftKey ? first : last) || e.target === e.currentTarget) {
+          e.preventDefault();
+          (e.shiftKey ? last : first)?.focus();
+        }
       }}
     >
-      <div className={`dialog ${wide ? "dialog--wide" : ""}`} role="dialog" aria-modal="true" aria-label={typeof title === "string" ? title : undefined} ref={ref}>
-        <h2 className="dialog__title">{title}</h2>
+      <div className={`dialog ${wide ? "dialog--wide" : ""}`}>
+        <h2 id={titleId} className="dialog__title">{title}</h2>
         {children}
       </div>
-    </div>
+    </dialog>
   );
 }
 

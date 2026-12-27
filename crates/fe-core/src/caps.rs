@@ -14,7 +14,7 @@ use std::time::Duration;
 
 /// Capability cache format; bump to invalidate cached results.
 /// 2: lossless self-tests no longer share files (results cached by 1 could be false negatives).
-pub const CAPS_VERSION: u32 = 2;
+pub const CAPS_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -202,7 +202,7 @@ const SHORT: Duration = Duration::from_secs(30);
 const TEST_TIMEOUT: Duration = Duration::from_secs(45);
 
 const AUDIO_ENCODERS: &[&str] =
-    &["aac", "aac_at", "libfdk_aac", "libopus", "libmp3lame", "flac", "alac", "ac3", "eac3", "pcm_s16le", "pcm_s24le", "libvorbis"];
+    &["aac", "aac_at", "libfdk_aac", "libopus", "libmp3lame", "flac", "alac", "wavpack", "ac3", "eac3", "pcm_s16le", "pcm_s24le", "libvorbis"];
 const DECODERS: &[&str] = &[
     "h264", "hevc", "av1", "libdav1d", "libaom-av1", "vp9", "libvpx-vp9", "vp8", "prores", "mpeg2video", "mpeg4", "ffv1",
     "vvc", "hdmv_pgs_subtitle", "dvd_subtitle", "ass", "subrip", "mov_text", "webvtt",
@@ -212,7 +212,7 @@ const FILTERS: &[&str] = &[
     "fps", "setparams", "tonemap", "yadif", "bwdif", "cropdetect", "format", "setpts", "aformat", "pad",
 ];
 const MUXERS: &[&str] = &[
-    "mp4", "mov", "matroska", "ipod", "adts", "ac3", "eac3", "flac", "ogg", "opus", "mp3", "wav", "srt", "ass",
+    "mp4", "mov", "matroska", "ipod", "adts", "ac3", "eac3", "flac", "wv", "ogg", "opus", "mp3", "wav", "srt", "ass",
     "webvtt", "sup", "null", "framemd5", "streamhash", "hash", "dts", "truehd", "image2", "w64",
 ];
 const HW_ACCELS: &[&str] = &["videotoolbox", "cuda", "d3d11va", "dxva2", "qsv", "vaapi", "d3d12va"];

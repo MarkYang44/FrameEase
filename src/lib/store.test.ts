@@ -1,7 +1,56 @@
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { api } from "./api";
 import { useStore, type Staged } from "./store";
-import type { Capabilities, JobSettings } from "./types";
+import type { Capabilities, JobSettings, QueueStatus } from "./types";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  useStore.setState(useStore.getInitialState());
+});
+
+const settings = { audio: { mode: "copy", onIncompatible: "ask" } } as JobSettings;
+const ready = (path: string): Staged => ({
+  path, info: {} as Staged["info"], loading: false, error: null, preview: null,
+});
+
+it("removes only acknowledged inputs, even when a probe finishes during enqueue", async () => {
+  const a = ready("a.mp4");
+  const b = ready("b.mp4");
+  useStore.setState({ settings, staged: [a, { ...b, info: null, loading: true }] });
+  const enqueue = vi.spyOn(api, "enqueue").mockImplementation(async () => {
+    useStore.setState({ staged: [{ ...a }, b] });
+    return ["job-a"];
+  });
+  await useStore.getState().startStaged();
+  expect(enqueue.mock.calls[0][0]).toMatchObject([{ input: "a.mp4" }]);
+  expect(useStore.getState().staged).toEqual([b]);
+});
+
+it("does not double submit or remove a newly re-added copy of the same path", async () => {
+  const a = ready("a.mp4");
+  useStore.setState({ settings, staged: [a] });
+  const enqueue = vi.spyOn(api, "enqueue").mockResolvedValue(["job-a"]);
+  const start = useStore.getState().startStaged;
+  const first = start();
+  const second = start();
+  const replacement = ready(a.path);
+  useStore.setState({ staged: [replacement] });
+  await Promise.all([first, second]);
+  expect(enqueue).toHaveBeenCalledTimes(1);
+  expect(useStore.getState().staged[0]).toBe(replacement);
+});
+
+it("releases a failed submission for retry and never resumes a paused queue", async () => {
+  const a = ready("a.mp4");
+  useStore.setState({ settings, staged: [a], status: { paused: true, recovered: 1 } as QueueStatus });
+  const pause = vi.spyOn(api, "setPaused").mockResolvedValue();
+  vi.spyOn(api, "enqueue").mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(["a"]);
+  await expect(useStore.getState().startStaged()).rejects.toThrow("offline");
+  expect(useStore.getState().staged).toEqual([a]);
+  await useStore.getState().startStaged();
+  expect(useStore.getState().staged).toHaveLength(0);
+  expect(pause).not.toHaveBeenCalled();
+});
 
 it("allows one-click AAC only for the affected jobs and leaves the Ask preference intact", async () => {
   const settings = { audio: { mode: "copy", onIncompatible: "ask" } } as JobSettings;
@@ -19,5 +68,4 @@ it("allows one-click AAC only for the affected jobs and leaves the Ask preferenc
     { input: "aac.mp4", settings: { audio: { onIncompatible: "ask" } } },
   ]);
   expect(settings.audio.onIncompatible).toBe("ask");
-  vi.restoreAllMocks();
 });

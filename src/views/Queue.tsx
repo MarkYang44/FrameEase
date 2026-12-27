@@ -1,11 +1,12 @@
-import { memo, useState } from "react";
+import { memo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ChevronDown, FileText, FolderSearch, MoreHorizontal, Play, RotateCcw, Square, X } from "lucide-react";
+import { audioFormats } from "../lib/audio";
 import { api } from "../lib/api";
 import { bytes, clock, codecLabel, fileName, humanDuration, middleTruncate, percent, ratioLabel } from "../lib/format";
 import { checkName, checkValue, notice, t, useLocale } from "../lib/i18n";
 import { useShallow } from "zustand/react/shallow";
-import { selectOrdered, useStore } from "../lib/store";
+import { queueCounts, selectOrdered, useStore } from "../lib/store";
 import { type Job, isActive } from "../lib/types";
 import { Button, Chip, HoldButton, IconButton, Menu } from "../components/ui";
 
@@ -26,8 +27,10 @@ function targetChips(j: Job) {
   const p = j.plan;
   const spec = j.spec;
   if (spec.kind === "audio") return [
-    <Chip key="codec" tone="accent">{spec.codec === "aac" ? "AAC · M4A" : spec.codec.toUpperCase()}</Chip>,
-    <Chip key="rate">{spec.bitrateKbps} kbps</Chip>,
+    <Chip key="codec" tone="accent">{audioFormats[spec.codec].label}</Chip>,
+    audioFormats[spec.codec].lossless
+      ? <Chip key="mode" tone="ok">{t("common.lossless")}</Chip>
+      : <Chip key="rate">{spec.bitrateKbps} kbps</Chip>,
   ];
   if (spec.kind === "extract") return [<Chip key="k">{t("job.extractTrack", { n: spec.streamIndex })}</Chip>];
   if (spec.kind === "mux") return [<Chip key="k">{t("mux.tabMux")}</Chip>, <Chip key="c">{spec.output.container.toUpperCase()}</Chip>];
@@ -74,6 +77,13 @@ const JobRow = memo(function JobRow({ job, index, total }: { job: Job; index: nu
       toast.error(String(e));
     }
   };
+  // The scheduler indexes the full queue, while the menu moves between visible rows.
+  const move = (target: number) => run(async () => {
+    const state = useStore.getState();
+    const audio = job.spec.kind === "audio";
+    const neighbor = selectOrdered(state).filter(j => (j.spec.kind === "audio") === audio)[target];
+    if (neighbor) await api.move(job.id, state.order.indexOf(neighbor.id));
+  });
   const showLog = () => run(async () => setLog(await api.readLog(job.id)));
   const dur = job.source?.duration ?? null;
   const fillTone = job.state === "verifying" ? "timeline__fill timeline__fill--verify" : job.state === "done" ? "timeline__fill timeline__fill--done" : "timeline__fill";
@@ -81,7 +91,7 @@ const JobRow = memo(function JobRow({ job, index, total }: { job: Job; index: nu
   const out = job.output ?? job.plannedOutput;
 
   return (
-    <div className="item" data-state={job.state}>
+    <div className="item" data-state={job.state} tabIndex={-1} role="group" aria-label={job.name + " · " + t(`state.${job.state}`)}>
       <div className="item__main">
         <span className={dotClass(job)} aria-hidden />
         <div style={{ minWidth: 0 }}>
@@ -89,7 +99,7 @@ const JobRow = memo(function JobRow({ job, index, total }: { job: Job; index: nu
             {middleTruncate(job.name, 64)}
           </div>
           <div className="item__sub">
-            <span className={job.state === "failed" ? "bad-text" : job.state === "needsInput" ? "" : ""}>{t(`state.${job.state}`)}</span>
+            <span className={job.state === "failed" ? "bad-text" : ""}>{t(`state.${job.state}`)}</span>
             {job.interrupted && job.state === "waiting" && <Chip tone="ask">{t("job.interrupted")}</Chip>}
             <span className="chips">{targetChips(job)}</span>
           </div>
@@ -127,10 +137,10 @@ const JobRow = memo(function JobRow({ job, index, total }: { job: Job; index: nu
               </button>
             )}
             items={[
-              { label: t("job.moveTop"), onSelect: () => run(() => api.move(job.id, 0)), disabled: job.state !== "waiting" || index === 0 },
-              { label: t("job.moveUp"), onSelect: () => run(() => api.move(job.id, index - 1)), disabled: job.state !== "waiting" || index === 0 },
-              { label: t("job.moveDown"), onSelect: () => run(() => api.move(job.id, index + 1)), disabled: job.state !== "waiting" || index === total - 1 },
-              { label: t("job.moveBottom"), onSelect: () => run(() => api.move(job.id, total - 1)), disabled: job.state !== "waiting" || index === total - 1 },
+              { label: t("job.moveTop"), onSelect: () => move(0), disabled: job.state !== "waiting" || index === 0 },
+              { label: t("job.moveUp"), onSelect: () => move(index - 1), disabled: job.state !== "waiting" || index === 0 },
+              { label: t("job.moveDown"), onSelect: () => move(index + 1), disabled: job.state !== "waiting" || index === total - 1 },
+              { label: t("job.moveBottom"), onSelect: () => move(total - 1), disabled: job.state !== "waiting" || index === total - 1 },
               { separator: true, label: "" },
               { label: t("job.log"), onSelect: () => {
                   setOpen(true);
@@ -164,7 +174,7 @@ const JobRow = memo(function JobRow({ job, index, total }: { job: Job; index: nu
             )}
             {job.stats.pass && <span>{t("job.pass", { p: job.stats.pass })}</span>}
             {job.stats.speed !== null && job.state === "encoding" && <span>{t("job.speed", { x: job.stats.speed.toFixed(2) })}</span>}
-            {job.stats.fps !== null && job.state === "encoding" && <span>{Math.round(job.stats.fps)} fps</span>}
+            {job.spec.kind !== "audio" && job.stats.fps !== null && job.state === "encoding" && <span>{Math.round(job.stats.fps)} fps</span>}
             {job.stats.etaSecs !== null && <span>{t("job.eta", { t: humanDuration(job.stats.etaSecs) })}</span>}
             {job.state === "verifying" && <span>{t("job.verifying")}</span>}
           </div>
@@ -305,11 +315,19 @@ const JobRow = memo(function JobRow({ job, index, total }: { job: Job; index: nu
   );
 });
 
-export function QueueSection() {
-  const jobs = useStore(useShallow(selectOrdered));
+export function QueueSection({ audio }: { audio: boolean }) {
+  const jobs = useStore(useShallow(st => selectOrdered(st).filter(j => (j.spec.kind === "audio") === audio)));
+  const counts = queueCounts(jobs);
+  const { running, waiting } = counts;
+  const list = useRef<HTMLDivElement>(null);
+  function jump(state: "needsInput" | "failed") {
+    const row = list.current?.querySelector<HTMLElement>(`.item[data-state="${state}"]`);
+    row?.focus({ preventScroll: true });
+    row?.scrollIntoView({ block: "center" });
+  }
   const status = useStore((st) => st.status);
   const manifest = useStore((st) => st.manifest);
-  const doneCount = jobs.filter((j) => j.state === "done").length;
+  const done = jobs.filter(j => j.state === "done").map(j => j.id);
   const conc = status?.concurrency;
   const concurrency = conc?.kind === "fixed" ? conc.n : t("queue.concurrencyAuto");
   const setConc = (n: number | null) => api.setConcurrency(n === null ? { kind: "auto" } : { kind: "fixed", n }).catch((e) => toast.error(String(e)));
@@ -319,9 +337,20 @@ export function QueueSection() {
       <div className="section__head">
         <span className="section__title">{t("queue.title")}</span>
         <span className="section__meta">
-          {status && status.running > 0 ? t("queue.running", { n: status.running }) : status?.paused && jobs.length ? t("queue.paused") : ""}
-          {status && status.waiting > 0 ? t("queue.waitingCount", { n: status.waiting }) : ""}
+          {[
+            status?.paused ? t("queue.paused") : "",
+            running > 0 ? t("queue.running", { n: running }) : "",
+            waiting > 0 ? t("queue.waitingCount", { n: waiting }) : "",
+          ].filter(Boolean).join(t("common.listSeparator"))}
         </span>
+        <div className="queue-issues" aria-live="polite" aria-atomic="true">
+          {(["needsInput", "failed"] as const).map(state => {
+            if (!counts[state]) return null;
+            const label = t(`queue.${state}`, { n: counts[state] });
+            const action = t("queue.jump", { status: label });
+            return <Button key={state} size="sm" data-issue={state} title={action} aria-label={action} onClick={() => jump(state)}>{label}</Button>;
+          })}
+        </div>
         {jobs.length > 0 && (
           <div className="queue-controls">
             <Menu
@@ -344,7 +373,7 @@ export function QueueSection() {
             <Button size="sm" onClick={() => api.setPaused(!status?.paused).catch((e) => toast.error(String(e)))}>
               {status?.paused ? t("queue.resume") : t("queue.pause")}
             </Button>
-            <HoldButton label={t("queue.clearDone")} disabled={doneCount === 0} onConfirm={() => api.clearFinished().catch((e) => toast.error(String(e)))}>
+            <HoldButton label={t("queue.clearDone")} disabled={!done.length} onConfirm={() => api.remove(done).catch((e) => toast.error(String(e)))}>
               <span className="full-label">{t("queue.clearDone")}</span>
               <span className="short-label">{t("queue.holdShort")}</span>
             </HoldButton>
@@ -375,9 +404,9 @@ export function QueueSection() {
       )}
 
       {jobs.length === 0 ? (
-        <p className="muted small">{t("queue.empty")}</p>
+        <p className="muted small">{t(audio ? "ac.empty" : "queue.empty")}</p>
       ) : (
-        <div className="list">
+        <div className="list" ref={list}>
           {jobs.map((j, i) => (
             <JobRow key={j.id} job={j} index={i} total={jobs.length} />
           ))}

@@ -82,6 +82,10 @@ npm run core:test
 | H.264 → AV1 → H.264 往返，检查实际编码/分辨率/音轨 | `h264_to_av1_to_h264_round_trip_is_verified` |
 | 无损：x264、SVT-AV1、FFV1、x265 10-bit 逐帧像素校验 | `lossless_encoders_are_verified_frame_by_frame` |
 | 中文/日文/空格/特殊符号路径（输入与输出目录） | `unicode_and_special_character_paths_work_end_to_end` |
+| 有损音频、视频选轨与无音轨处理 | `audio_files_and_selected_video_tracks_are_encoded_and_verified` |
+| 暂停音频后加入视频，显式恢复后两类任务均完成 | `adding_video_does_not_resume_paused_audio` |
+| FLAC、ALAC 与 WavPack 无损导出，包含多声道和浮点样本 | `lossless_audio_preserves_samples_channels_and_selected_stream` |
+| 编码、时长和声道匹配，采样值不同的输出必须被拒绝 | `lossless_audio_rejects_different_samples_even_if_format_matches` |
 | 无音轨、多音轨（语言保留）、字幕转换 | `no_audio_multi_audio_and_subtitles` |
 | VFR 帧数不变、旋转按显示方向输出 | `vfr_keeps_every_frame_and_rotation_is_applied` |
 | HDR10 元数据与 10-bit 保留；HDR→H.264 拒绝而非降级 | `hdr10_and_10bit_are_preserved` |

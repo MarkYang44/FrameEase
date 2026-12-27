@@ -462,6 +462,23 @@ async fn remux_trim_extract_and_mux() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn adding_video_does_not_resume_paused_audio() {
+    let r = rig().await;
+    r.engine.set_paused(true);
+    let mut ids = r.engine.enqueue(vec![JobSpec::Audio(AudioSpec {
+        input: media("h264_aac.mp4"), stream_index: 1, codec: AudioCodec::Aac, bitrate_kbps: 96, output: out(&r.out_dir()),
+    })]);
+    ids.extend(r.engine.enqueue(vec![convert(media("no_audio.mp4"), VideoCodec::H264, VideoMode::Lossy, Container::Mp4, &r.out_dir())]));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(r.engine.status().paused);
+    assert!(ids.iter().all(|id| r.engine.job(id).unwrap().state == JobState::Waiting));
+    r.engine.set_paused(false);
+    for job in wait_terminal(&r.engine, &ids, T).await {
+        assert_done(&job);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn paused_queue_holds_jobs_and_respects_reordering() {
     let r = rig().await;
     r.engine.set_paused(true);
@@ -618,4 +635,79 @@ async fn audio_files_and_selected_video_tracks_are_encoded_and_verified() {
     assert_done(&jobs[0]);
     assert_eq!(jobs[1].error.as_ref().unwrap().notice.code, "audioTrackMissing");
     assert!(part_files(r.dir.path()).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lossless_audio_preserves_samples_channels_and_selected_stream() {
+    let r = rig().await;
+    let make = |input, stream_index, codec| JobSpec::Audio(AudioSpec {
+        input, stream_index, codec, bitrate_kbps: 0, output: out(&r.out_dir()),
+    });
+    for (pcm, channels, codec, ext) in [
+        ("pcm_s16le", "2", AudioCodec::Flac, "flac"),
+        ("pcm_s24le", "6", AudioCodec::Flac, "flac"),
+        ("pcm_s24le", "2", AudioCodec::Alac, "m4a"),
+        ("pcm_f32le", "2", AudioCodec::Wavpack, "wv"),
+        ("pcm_s32le", "2", AudioCodec::Wavpack, "wv"),
+    ] {
+        let wav = r.dir.path().join(format!("音频 {pcm}-{channels}.wav"));
+        assert!(std::process::Command::new(ffmpeg().ffmpeg)
+            .args(["-v", "error", "-f", "lavfi", "-i", "anoisesrc=duration=1:sample_rate=44100:seed=12345",
+                   "-ac", channels, "-c:a", pcm]).arg(&wav).status().unwrap().success());
+        let original = std::fs::read(&wav).unwrap();
+        let ids = r.engine.enqueue(vec![make(wav.clone(), 0, codec)]);
+        let job = wait_terminal(&r.engine, &ids, T).await.remove(0);
+        assert_done(&job);
+        let plan = job.plan.as_ref().unwrap();
+        assert!(plan.lossless && plan.est_size.is_none());
+        assert!(check_ok(&job, "audioSamples") && check_ok(&job, "decode"));
+        let output = job.output.unwrap();
+        assert!(output.to_string_lossy().ends_with(&format!("_{}.{ext}", codec.probe_name())));
+        let result = probe(&output).await;
+        assert_eq!(result.audio[0].channels.to_string(), channels);
+        assert_eq!(result.audio[0].sample_rate, Some(44100));
+        assert_eq!(result.audio[0].codec, codec.probe_name());
+        assert_eq!(std::fs::read(&wav).unwrap(), original);
+    }
+
+    let ids = r.engine.enqueue(vec![
+        make(media("multi_audio.mkv"), 2, AudioCodec::Wavpack),
+        make(r.dir.path().join("音频 pcm_f32le-2.wav"), 0, AudioCodec::Flac),
+    ]);
+    let jobs = wait_terminal(&r.engine, &ids, T).await;
+    assert_done(&jobs[0]);
+    assert!(check_ok(&jobs[0], "audioSamples"));
+    assert_eq!(jobs[1].error.as_ref().unwrap().notice.code, "audioNeedsWavPack");
+    assert!(jobs[1].output.is_none());
+    assert!(part_files(r.dir.path()).is_empty());
+}
+
+#[tokio::test]
+async fn lossless_audio_rejects_different_samples_even_if_format_matches() {
+    use fe_core::plan::{PlanEnv, plan_audio_file};
+    use fe_core::verify::{VerifyCtx, verify};
+
+    let dir = tempfile::tempdir().unwrap();
+    let ff = ffmpeg();
+    let input = dir.path().join("source.wav");
+    let output = dir.path().join("other.flac");
+    for (path, hz) in [(&input, 440), (&output, 880)] {
+        assert!(std::process::Command::new(&ff.ffmpeg)
+            .args(["-v", "error", "-f", "lavfi", "-i", &format!("sine=frequency={hz}:duration=1")])
+            .arg(path).status().unwrap().success());
+    }
+    let source = probe(&input).await;
+    let spec = AudioSpec {
+        input, stream_index: 0, codec: AudioCodec::Flac, bitrate_kbps: 0, output: out(dir.path()),
+    };
+    let plan = plan_audio_file(&spec, &source, &PlanEnv {
+        caps: &capabilities().await, threads: 1, temp_output: &output, work_dir: dir.path(), keyframes: None,
+    }).unwrap();
+    let report = verify(&plan.expected, &VerifyCtx {
+        ffmpeg: &ff.ffmpeg, ffprobe: &ff.ffprobe, source: &source, inputs: &[spec.input], output: &output,
+        work_dir: dir.path(), log_path: None, cancel: &tokio_util::sync::CancellationToken::new(),
+    }, |_| {}).await.unwrap();
+    assert!(!report.ok);
+    let failed: Vec<_> = report.checks.iter().filter(|c| !c.ok).map(|c| c.name.as_str()).collect();
+    assert_eq!(failed, ["audioSamples"]);
 }

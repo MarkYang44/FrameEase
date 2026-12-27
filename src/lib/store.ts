@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { toast } from "sonner";
 import { api, on } from "./api";
 import { setLocale, t } from "./i18n";
+import { isActive } from "./types";
 import type {
   AppConfig,
   AppInfo,
@@ -52,6 +53,7 @@ interface Store {
   settings: JobSettings | null;
   choice: EncoderChoice | null;
   staged: Staged[];
+  submitting: boolean;
   view: View;
   pendingAudio: string[];
   dropActive: boolean;
@@ -108,7 +110,8 @@ export const useStore = create<Store>((set, get) => {
       const results = await api.planPreview(ready.map((s) => ({ path: s.path, settings })));
       if (seq !== previewSeq) return; // a newer change superseded this one
       const byPath = new Map(results.map((r) => [r.path, r]));
-      set({ staged: get().staged.map((s) => (byPath.has(s.path) ? { ...s, preview: byPath.get(s.path)! } : s)) });
+      const requested = new Set(ready);
+      set({ staged: get().staged.map((s) => (requested.has(s) && byPath.has(s.path) ? { ...s, preview: byPath.get(s.path)! } : s)) });
     } catch {
       /* the next settings change retries */
     }
@@ -155,6 +158,7 @@ export const useStore = create<Store>((set, get) => {
     settings: null,
     choice: null,
     staged: [],
+    submitting: false,
     view: "convert",
     pendingAudio: [],
     dropActive: false,
@@ -212,21 +216,22 @@ export const useStore = create<Store>((set, get) => {
       if (scan.skippedOutputDirs) skipped.push(t("add.skippedOutput", { n: scan.skippedOutputDirs }));
       if (scan.skippedNonVideo) skipped.push(t("add.skippedNonVideo", { n: scan.skippedNonVideo }));
       const have = new Set(get().staged.map((s) => s.path));
-      const fresh = scan.files.filter((f) => !have.has(f));
+      const fresh = [...new Set(scan.files)].filter((f) => !have.has(f));
       if (fresh.length === 0) {
         toast(t("add.nothing"), { description: skipped.length ? t("add.skipped", { n: skipped.length }) + skipped.join(t("common.listSeparator")) : undefined });
         return;
       }
-      set((st) => ({ staged: [...st.staged, ...fresh.map((path) => ({ path, info: null, error: null, preview: null, loading: true }))] }));
+      const added: Staged[] = fresh.map((path) => ({ path, info: null, error: null, preview: null, loading: true }));
+      set((st) => ({ staged: [...st.staged, ...added] }));
       if (skipped.length) toast(t("add.added", { n: fresh.length }), { description: t("add.skipped", { n: skipped.length }) + skipped.join(t("common.listSeparator")) });
       // Probe in small batches so the list fills in progressively.
       for (let i = 0; i < fresh.length; i += 4) {
-        const batch = fresh.slice(i, i + 4);
-        const entries = await api.probeFiles(batch);
+        const batch = added.slice(i, i + 4);
+        const entries = await api.probeFiles(batch.map(s => s.path));
         const byPath = new Map(entries.map((e) => [e.path, e]));
         set((st) => ({
           staged: st.staged.map((s) => {
-            const e = byPath.get(s.path);
+            const e = batch.includes(s) && byPath.get(s.path);
             return e ? { ...s, info: e.info, error: e.error, loading: false } : s;
           }),
         }));
@@ -238,22 +243,26 @@ export const useStore = create<Store>((set, get) => {
     clearStaged: () => set({ staged: [] }),
 
     async startStaged() {
-      const useAac = offerAac(get());
-      const { staged, settings } = get();
-      if (!settings) return;
+      const { staged, settings, submitting } = get();
+      if (!settings || submitting) return;
       const ready = staged.filter((s) => s.info);
       if (ready.length === 0) return;
-      // Each job gets its own snapshot of the settings.
-      const ids = await api.enqueue(ready.map((s) => {
-        const snapshot = clone(settings);
-        if (useAac && needsAacFix(s)) {
-          snapshot.audio.onIncompatible = "transcode";
-        }
-        return { kind: "convert" as const, input: s.path, settings: snapshot };
-      }));
-      set((st) => ({ staged: st.staged.filter((s) => !s.info) }));
-      if (get().status?.paused) await api.setPaused(false);
-      toast.success(t("queue.addedCount", { n: ids.length }));
+      const useAac = offerAac(get());
+      set({ submitting: true });
+      try {
+        const ids = await api.enqueue(ready.map((s) => {
+          const snapshot = clone(settings);
+          if (useAac && needsAacFix(s)) snapshot.audio.onIncompatible = "transcode";
+          return { kind: "convert" as const, input: s.path, settings: snapshot };
+        }));
+        // The engine returns IDs in input order. Preview updates keep the probed
+        // info object, but removing and re-importing a path creates a new one.
+        const accepted = new Map(ready.slice(0, ids.length).map(s => [s.path, s.info]));
+        set((st) => ({ staged: st.staged.filter(s => accepted.get(s.path) !== s.info) }));
+        toast.success(t("queue.addedCount", { n: ids.length }));
+      } finally {
+        set({ submitting: false });
+      }
     },
 
     setConfig(fn) {
@@ -275,3 +284,12 @@ export const useStore = create<Store>((set, get) => {
 
 /** Jobs in queue order (stable reference per change). */
 export const selectOrdered = (st: Store) => st.order.map((id) => st.jobs[id]).filter(Boolean);
+
+export function queueCounts(jobs: Job[]) {
+  const counts = { running: 0, waiting: 0, needsInput: 0, failed: 0 };
+  for (const { state } of jobs) {
+    if (isActive(state)) counts.running++;
+    else if (state === "waiting" || state === "needsInput" || state === "failed") counts[state]++;
+  }
+  return counts;
+}

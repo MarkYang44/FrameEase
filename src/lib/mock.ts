@@ -142,7 +142,7 @@ const bootstrap = (): Bootstrap => ({
       { name: "h264_videotoolbox", hardware: true, usable: true, qualityMode: true, pixFmts: ["nv12", "yuv420p"], error: null },
       { name: "hevc_videotoolbox", hardware: true, usable: true, qualityMode: true, pixFmts: ["nv12", "p010le"], error: null },
     ],
-    audioEncoders: ["aac", "libopus", "flac", "libmp3lame"],
+    audioEncoders: ["aac", "libopus", "flac", "alac", "wavpack", "libmp3lame"],
     decoders: [],
     filters: ["scale", "libvmaf", "psnr", "ssim"],
     muxers: [],

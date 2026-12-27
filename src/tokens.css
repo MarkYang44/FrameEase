@@ -211,6 +211,7 @@
   .start-bar .grow { flex-basis: var(--field-short); }
 }
 @media (width < 920px) {
+  :root:has(.convert) { --toast-right: var(--space-24); }
   :root {
     --nav-w: var(--nav-tablet);
     --nav-row: var(--touch);
@@ -276,6 +277,7 @@
 }
 @media (width < 640px) {
   :root {
+    --toast-bottom: calc(var(--touch) + var(--space-32) + max(var(--space-8), env(safe-area-inset-bottom)));
     --work-gutter: var(--space-14);
     --page-gutter: var(--work-gutter);
     --icon-btn: var(--touch);
@@ -325,7 +327,7 @@
   .item__actions .chip { margin-right: auto; }
   .item__name { white-space: normal; overflow-wrap: anywhere; }
   .start-bar .grow { flex-basis: 100%; }
-  .start-bar .btn, .audio-options + .block .btn--lg { width: 100%; }
+  .start-bar .btn { width: 100%; }
   .section__head .grow { flex: 1 0 auto; }
   .section__head .section__meta { flex: 0 1 auto; }
   .item:not([data-state]) .item__main { grid-template-columns: var(--row-marker) var(--grid-main) auto; }
@@ -334,6 +336,7 @@
   .queue-controls .full-label, .encoder-list thead { display: none; }
   .short-label { display: inline; }
   .queue-controls .btn--sm { padding-inline: var(--space-4); min-height: var(--touch); }
+  .queue-issues .btn--sm { min-height: var(--touch); }
   .queue-controls { gap: var(--space-2); }
   .encoder-list, .lossless-list, :is(.encoder-list, .lossless-list) tbody { display: block; }
   :is(.encoder-list, .lossless-list) tr {
@@ -361,9 +364,6 @@
   .backdrop { padding: var(--space-12); }
   .dialog { padding: var(--space-16); max-height: calc(100dvh - var(--space-24)); }
   .dialog__actions { flex-wrap: wrap; }
-  .audio-options { grid-template-columns: var(--grid-main); gap: var(--space-12); }
-  .audio-file .audio-file__source { flex-basis: 100%; }
-  .audio-file .btn { margin-left: auto; }
   .frame-pair { grid-template-columns: var(--grid-main); }
   .kv { gap: var(--space-8) var(--space-10); }
   .table { font-size: var(--fs-xs); }
