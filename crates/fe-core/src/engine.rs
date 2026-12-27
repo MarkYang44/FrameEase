@@ -174,7 +174,11 @@ impl Engine {
         let mut created = Vec::new();
         {
             let mut st = self.inner.lock();
-            for spec in specs {
+            for mut spec in specs {
+                // Snapshot the default only at enqueue, never when restoring an old queue.
+                if let JobSpec::Audio(audio) = &mut spec && audio.codec == AudioCodec::Flac {
+                    audio.flac_level.get_or_insert(8);
+                }
                 let id = uuid::Uuid::new_v4().to_string();
                 let job = Job::new(id.clone(), spec, now_ms());
                 created.push(job.clone());

@@ -33,6 +33,8 @@ function targetChips(j: Job) {
     audioFormats[spec.codec].lossless
       ? <Chip key="mode" tone="ok">{t("common.lossless")}</Chip>
       : <Chip key="rate">{spec.bitrateKbps} kbps</Chip>,
+    spec.codec === "flac" && spec.flacLevel != null &&
+      <Chip key="level">{t("ac.flacLevel", { n: spec.flacLevel })}</Chip>,
   ];
   if (spec.kind === "extract") return [<Chip key="k">{t("job.extractTrack", { n: spec.streamIndex })}</Chip>];
   if (spec.kind === "mux") return [<Chip key="k">{t("mux.tabMux")}</Chip>, <Chip key="c">{spec.output.container.toUpperCase()}</Chip>];

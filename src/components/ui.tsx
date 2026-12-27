@@ -166,7 +166,7 @@ export function Tooltip({ text, children, disabled }: { text?: ReactNode; childr
   );
 }
 
-export interface SegOption<T extends string> {
+export interface SegOption<T extends string | number> {
   value: T;
   label: ReactNode;
   disabled?: boolean;
@@ -174,7 +174,7 @@ export interface SegOption<T extends string> {
 }
 
 /** Radio group with a sliding thumb. Keyboard changes skip the animation. */
-export function Segmented<T extends string>({
+export function Segmented<T extends string | number>({
   value,
   options,
   onChange,
@@ -200,7 +200,7 @@ export function Segmented<T extends string>({
   };
 
   useLayoutEffect(() => {
-    place(ref.current?.querySelector<HTMLButtonElement>(`[data-value="${CSS.escape(value)}"]`), instant.current ? "none" : undefined);
+    place(ref.current?.querySelector<HTMLButtonElement>(`[data-value="${CSS.escape(String(value))}"]`), instant.current ? "none" : undefined);
     instant.current = false;
   }, [value, options.length]);
 
@@ -220,7 +220,7 @@ export function Segmented<T extends string>({
     if (next) {
       instant.current = true;
       onChange(next.value);
-      ref.current?.querySelector<HTMLButtonElement>(`[data-value="${CSS.escape(next.value)}"]`)?.focus();
+      ref.current?.querySelector<HTMLButtonElement>(`[data-value="${CSS.escape(String(next.value))}"]`)?.focus();
     }
   };
 

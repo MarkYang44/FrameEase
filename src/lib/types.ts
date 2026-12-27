@@ -47,6 +47,8 @@ export interface VideoSettings {
 export type AudioMode = "copy" | "transcode" | "none";
 export type AudioCodec = "aac" | "opus" | "mp3" | "flac";
 export type AudioFileCodec = AudioCodec | "alac" | "wavpack";
+export const FLAC_LEVELS = [5, 8, 12] as const;
+export type FlacLevel = (typeof FLAC_LEVELS)[number];
 export type TrackSelection = "all" | "first" | "list";
 export type IncompatiblePolicy = "ask" | "transcode" | "drop";
 
@@ -123,7 +125,7 @@ export interface ExtractSpec {
 export type JobSpec =
   | { kind: "convert"; input: string; settings: JobSettings }
   | ({ kind: "mux" } & MuxSpec)
-  | { kind: "audio"; input: string; streamIndex: number; codec: AudioFileCodec; bitrateKbps?: number; output: OutputSettings }
+  | { kind: "audio"; input: string; streamIndex: number; codec: AudioFileCodec; bitrateKbps?: number; flacLevel?: FlacLevel; output: OutputSettings }
   | ({ kind: "extract" } & ExtractSpec);
 
 export type JobState = "waiting" | "needsInput" | "probing" | "encoding" | "muxing" | "verifying" | "done" | "skipped" | "cancelled" | "failed";

@@ -8,7 +8,7 @@ import { audioCodecs, audioFormats, audioIssue } from "../lib/audio";
 import { bytes, clock, fileName, middleTruncate } from "../lib/format";
 import { notice, t } from "../lib/i18n";
 import { useStore } from "../lib/store";
-import type { AudioFileCodec, AudioStream, JobSpec, OutputSettings, ProbeEntry } from "../lib/types";
+import { FLAC_LEVELS, type AudioFileCodec, type AudioStream, type FlacLevel, type JobSpec, type OutputSettings, type ProbeEntry } from "../lib/types";
 import { MediaWorkspace } from "./MediaWorkspace";
 
 const extensions = ["wav", "flac", "aif", "aiff", "mp3", "m4a", "aac", "opus", "ogg", "oga", "wma", "mka", "alac", "caf", "ac3", "amr", "wv"];
@@ -24,6 +24,7 @@ type AudioState = {
   lossless: boolean;
   lossyCodec: AudioFileCodec;
   losslessCodec: AudioFileCodec;
+  flacLevel: FlacLevel;
   rate: number;
   customRate: number;
   folder?: string | null;
@@ -31,7 +32,7 @@ type AudioState = {
   busy: boolean;
 };
 const useAudio = create<AudioState>(() => ({
-  rows: [], lossless: false, lossyCodec: "aac", losslessCodec: "flac", rate: 128, customRate: 192, busy: false,
+  rows: [], lossless: false, lossyCodec: "aac", losslessCodec: "flac", flacLevel: 8, rate: 128, customRate: 192, busy: false,
 }));
 const update = useAudio.setState;
 
@@ -121,7 +122,7 @@ const rates = [64, 96, 128, 160, 192, 256, 320];
 function AudioInspector({ codec, encoders, output, estimate }: {
   codec: AudioFileCodec; encoders: string[]; output: OutputSettings; estimate: number | null;
 }) {
-  const { rows, lossless, rate, customRate, lossyCodec, losslessCodec, folder } = useAudio();
+  const { rows, lossless, rate, customRate, lossyCodec, losslessCodec, flacLevel, folder } = useAudio();
   const format = audioFormats[codec];
   const supported = (c: AudioFileCodec) => encoders.includes(audioFormats[c].encoder);
   const choices = (mode: boolean) => audioCodecs.filter(c => audioFormats[c].lossless === mode);
@@ -162,6 +163,14 @@ function AudioInspector({ codec, encoders, output, estimate }: {
           {!supported(codec) && <span className="small bad-text">{t("issue.audioEncoderUnavailable", { codec: format.label })}</span>}
           {issue && <p className="small bad-text" role="alert">{t(issue)}</p>}
         </div>
+        {codec === "flac" && (
+          <div className="ins__group">
+            <div className="ins__label">{t("ac.flacLevels")}</div>
+            <Segmented<FlacLevel> label={t("ac.flacLevels")} value={flacLevel} onChange={flacLevel => update({ flacLevel })}
+              options={FLAC_LEVELS.map(value => ({ value, label: t("ac.flac." + value) + " · " + value }))} />
+            <p className="ins__explain">{t("ac.flacHint")}</p>
+          </div>
+        )}
         {!lossless && (
           <div className="ins__group">
             <div className="ins__label">{t("ac.quality")}</div>
@@ -201,7 +210,10 @@ function AudioInspector({ codec, encoders, output, estimate }: {
       <div className="summary" aria-live="polite">
         <div className="ins__label">{t("ins.summary")}</div>
         <div className="summary__line"><ShieldCheck size={14} className="ok-text" /><span>{t("sum.keepSource")}</span></div>
-        <div className="summary__line"><AudioLines size={14} /><span><strong>{format.label}</strong> · {lossless ? t("ac.lossless") : rate + " kbps"}</span></div>
+        <div className="summary__line"><AudioLines size={14} /><span>
+          <strong>{format.label}</strong> · {lossless ? t("ac.lossless") : rate + " kbps"}
+          {codec === "flac" && " · " + t("ac.flacLevel", { n: flacLevel })}
+        </span></div>
         {lossless && <div className="summary__line"><Gauge size={14} /><span>{t("ac.verify")}</span></div>}
         <div className="summary__line"><Ruler size={14} /><span>{estimate ? t("sum.sizeEstimate", { size: bytes(estimate) }) : t("sum.sizeUnknown")}</span></div>
         <div className="summary__line"><FolderOpen size={14} /><span>{t("sum.where", { where })}</span></div>
@@ -211,7 +223,7 @@ function AudioInspector({ codec, encoders, output, estimate }: {
 }
 
 export function AudioView() {
-  const { rows, lossless, losslessCodec, lossyCodec, rate, folder, keepMetadata, busy } = useAudio();
+  const { rows, lossless, losslessCodec, flacLevel, lossyCodec, rate, folder, keepMetadata, busy } = useAudio();
   const encoders = useStore(s => s.caps?.audioEncoders) ?? [];
   const defaults = useStore(s => s.settings?.output);
   const paused = useStore(s => s.status?.paused);
@@ -245,7 +257,9 @@ export function AudioView() {
   async function start() {
     if (!canStart || useAudio.getState().busy) return;
     const specs: JobSpec[] = ready.map(({ path, track }) => ({
-      kind: "audio", input: path, streamIndex: track!.index, codec, output, ...(!lossless && { bitrateKbps: rate }),
+      kind: "audio", input: path, streamIndex: track!.index, codec, output,
+      ...(!lossless && { bitrateKbps: rate }),
+      ...(codec === "flac" && { flacLevel }),
     }));
     update({ busy: true });
     try {

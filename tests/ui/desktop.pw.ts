@@ -1,4 +1,4 @@
-import { captureAudioJobs, loadSample, showRecoveryJobs, simulateMissedGoal, switchDropTarget } from "./sample";
+import { captureAudioJobs, loadSample, showRecoveryJobs, simulateMissedGoal, stagePcm, switchDropTarget } from "./sample";
 import { expect, test, type Page } from "@playwright/test";
 import type { useStore } from "../../src/lib/store";
 import type { MediaInfo } from "../../src/lib/types";
@@ -199,6 +199,7 @@ test("audio compression stages tracks, skips silent inputs and queues the reques
   await expect(page.locator(".audio-file")).toHaveCount(1);
   const jobs = await page.evaluate(() => JSON.parse(sessionStorage.getItem("audio-jobs")!));
   expect(jobs[0]).toMatchObject({ kind: "audio", streamIndex: 2, codec: "mp3", bitrateKbps: 96 });
+  expect(jobs[0]).not.toHaveProperty("flacLevel");
   expect(jobs[1].streamIndex).toBe(1);
 });
 
@@ -263,6 +264,7 @@ test("lossless audio checks precision, survives pane changes and clears only aud
   const spec = await page.evaluate(() => window.__fe.getState().jobs["sample-audio-0"].spec);
   expect(spec).toMatchObject({ kind: "audio", streamIndex: 1, codec: "wavpack" });
   expect(spec).not.toHaveProperty("bitrateKbps");
+  expect(spec).not.toHaveProperty("flacLevel");
   await done.locator("[aria-expanded]").click();
   await expect(done).toContainText("Audio samples");
   await page.locator(".hold").focus();
@@ -278,28 +280,66 @@ test("integer multichannel audio offers FLAC and Apple Lossless without stereo d
   await open(page);
   await captureAudioJobs(page);
   await switchDropTarget(page, () => page.locator(".nav__item").nth(1).click());
-  await page.evaluate(async () => {
-    const url = performance.getEntriesByType("resource").map(r => r.name).find(u => new URL(u).pathname === "/src/lib/api.ts");
-    const { api } = await import(url!);
-    api.probeFiles = async (paths: string[]) => paths.map(path => ({
-      path, info: { path, duration: 2, size: 900000, audio: [
-        { index: 0, codec: "pcm_s24le", sampleFmt: "s32", bitsPerSample: 24, channels: 6, sampleRate: 48000 },
-      ] },
-    }));
-    window.__fe.getState().dropHandler?.(["/samples/studio.wav"]);
-  });
+  await stagePcm(page);
   await expect(page.locator(".audio-file")).toContainText("24-bit");
   await expect(page.locator(".inspector")).toContainText("混合为立体声");
   await page.getByRole("radio", { name: "无损压缩" }).click();
   await expect(page.getByRole("radio", { name: "FLAC" })).toBeChecked();
   await expect(page.locator(".inspector")).not.toContainText("混合为立体声");
+  await expect(page.getByRole("radio", { name: /高压缩.*8/ })).toBeChecked();
   await page.getByRole("radio", { name: /ALAC/ }).click();
+  await expect(page.getByRole("radiogroup", { name: "FLAC 压缩等级" })).toHaveCount(0);
   await page.getByRole("checkbox", { name: "保留音频标签" }).uncheck();
   await page.locator(".start-bar button").click();
   await expect(page.locator('.work [data-state="done"]')).toContainText("ALAC");
   const spec = await page.evaluate(() => window.__fe.getState().jobs["sample-audio-0"].spec);
   expect(spec).toMatchObject({ codec: "alac", streamIndex: 0, output: { keepMetadata: false } });
   expect(spec).not.toHaveProperty("bitrateKbps");
+  expect(spec).not.toHaveProperty("flacLevel");
+});
+
+test("FLAC levels default to 8 and stay attached to each queued export", async ({ page }) => {
+  await open(page);
+  await language(page, "en");
+  await captureAudioJobs(page);
+  await switchDropTarget(page, () => page.locator(".nav__item").nth(1).click());
+  await stagePcm(page, ["/samples/a.wav", "/samples/b.wav"]);
+  const group = page.getByRole("radiogroup", { name: "FLAC compression level" });
+  await expect(group).toHaveCount(0);
+  await page.getByRole("radio", { name: "Lossless", exact: true }).click();
+  const levels = group.getByRole("radio");
+  await expect(levels).toHaveCount(3);
+  await expect(levels.nth(1)).toBeChecked();
+  await expect(page.locator(".summary")).toContainText("Level 8");
+  await page.locator(".start-bar button").click();
+  const done = page.locator('.work [data-state="done"]');
+  await expect(done).toHaveCount(2);
+  await expect(done.first()).toContainText("Level 8");
+  await stagePcm(page, ["/samples/c.wav"]);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.locator(".pane-switch button").last().click();
+  await levels.nth(1).press("ArrowRight");
+  await expect(levels.last()).toBeChecked();
+  await expect(page.locator(".summary")).toContainText("Level 12");
+  await page.getByRole("radio", { name: "WavPack" }).click();
+  await expect(group).toHaveCount(0);
+  await expect(page.locator(".summary")).not.toContainText("Level");
+  await page.getByRole("radio", { name: "FLAC", exact: true }).click();
+  await expect(levels.last()).toBeChecked();
+  await page.locator(".pane-switch button").first().click();
+  await page.locator(".start-bar button").click();
+  await expect(done.last()).toContainText("Level 12");
+  await page.setViewportSize({ width: 920, height: 620 });
+  await levels.first().click();
+  await expect(page.locator(".summary")).toContainText("Level 5");
+  await stagePcm(page, ["/samples/d.wav"]);
+  await page.locator(".start-bar button").click();
+  await expect(done.last()).toContainText("Level 5");
+  const specs = await page.evaluate(() => Object.values(window.__fe.getState().jobs)
+    .map(j => j.spec).filter(s => s.kind === "audio"));
+  expect(specs.map(s => s.flacLevel)).toEqual([8, 8, 12, 5]);
+  for (const spec of specs) expect(spec).not.toHaveProperty("bitrateKbps");
+  await expect(done.first()).toContainText("Level 8");
 });
 
 async function stagePair(page: Page) {

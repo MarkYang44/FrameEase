@@ -429,6 +429,9 @@ pub struct AudioSpec {
     /// Omitted for lossless exports. Existing jobs store an integer bitrate.
     #[serde(default)]
     pub bitrate_kbps: u32,
+    /// Pre-0.1.8 jobs omit this and keep FFmpeg's original encoder default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flac_level: Option<u8>,
     pub output: OutputSettings,
 }
 

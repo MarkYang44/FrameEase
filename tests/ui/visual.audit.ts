@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { captureAudioJobs, loadSample, showRecoveryJobs, simulateMissedGoal, switchDropTarget } from "./sample";
+import { captureAudioJobs, loadSample, showRecoveryJobs, simulateMissedGoal, stagePcm, switchDropTarget } from "./sample";
 import tokens from "../../design/tokens.json" with { type: "json" };
 
 type Capture = { file: string; issues: string[] };
@@ -9,6 +9,13 @@ const sizes = [
   [1280, 820], [desktop, 620], [768, 1024], [390, 844], [320, 568],
 ];
 const modes = [["zh-CN", "light"], ["en", "dark"]] as const;
+
+async function closeNotification(page: Page) {
+  const toast = page.locator('[data-sonner-toast][data-visible="true"]').first();
+  await expect(toast).toBeVisible();
+  await toast.locator("[data-close-button]").click();
+  await expect(toast).toBeHidden();
+}
 
 // Check scroll containers as well as the viewport. A clipped panel can mask a page-level pass.
 async function inspect(page: Page) {
@@ -213,6 +220,26 @@ test("render and inspect FrameEase layouts", async ({context}, info) => {
               expect(box.x + box.width).toBeLessThanOrEqual((await page.locator(".inspector").boundingBox())!.x);
             }
             await snap("audio-queue");
+            await closeNotification(page);
+            await stagePcm(page);
+            await page.locator(".work").evaluate(e => e.scrollTop = 0);
+            if (split) await output.click();
+            await page.getByRole("radio", { name: "FLAC", exact: true }).click();
+            const level = page.getByRole("radio", {name: /高压缩.*8|High.*8/});
+            await expect(level).toBeChecked();
+            await page.locator(".inspector").evaluate(e => e.scrollTop = 0);
+            await level.scrollIntoViewIfNeeded();
+            await snap("audio-flac");
+            await page.getByRole("radio", {name: /极限压缩.*12|Max.*12/}).click();
+            await page.locator(".inspector").evaluate(e => e.scrollTop = e.scrollHeight);
+            await expect(page.locator(".summary")).toContainText("Level 12");
+            await snap("audio-flac-summary");
+            if (split) await page.locator(".pane-switch button").first().click();
+            await page.locator(".start-bar button").click();
+            const flac = page.locator(".work").getByText("Level 12", { exact: true });
+            await closeNotification(page);
+            await flac.evaluate(e => e.scrollIntoView({block:"center"}));
+            await snap("audio-flac-queue");
             continue;
           }
           if (view !== "settings") {

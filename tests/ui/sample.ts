@@ -132,20 +132,40 @@ export async function showRecoveryJobs(page: Page) {
   });
 }
 
+export async function stagePcm(page: Page, paths = ["/samples/studio.wav"]) {
+  await page.evaluate(async paths => {
+    const url = performance.getEntriesByType("resource").map(r => r.name).find(u => new URL(u).pathname === "/src/lib/api.ts");
+    const { api } = await import(url!);
+    const probe = api.probeFiles;
+    api.probeFiles = async (inputs: string[]) => inputs.map(path => ({
+      path, info: { path, duration: 2, size: 1728000, audio: [
+        { index: 0, codec: "pcm_s24le", sampleFmt: "s32", bitsPerSample: 24, channels: 6, sampleRate: 48000 },
+      ] },
+    }));
+    try {
+      await window.__fe.getState().dropHandler?.(paths);
+    } finally {
+      api.probeFiles = probe;
+    }
+  }, paths);
+}
+
 // Keep all sample jobs in the browser's mock store. No desktop bridge or files.
 export async function captureAudioJobs(page: Page) {
   await page.evaluate(async () => {
     const url = performance.getEntriesByType("resource").map(r => r.name).find(u => new URL(u).pathname === "/src/lib/api.ts");
     const { api } = await import(url!);
+    let nextId = 0;
     api.enqueue = async (specs: import("../../src/lib/types").JobSpec[]) => {
       const state = window.__fe.getState();
       const done = Object.values(state.jobs).find(j => j.state === "done")!;
       const jobs = { ...state.jobs };
-      const ids = specs.map((spec, i) => {
+      const ids = specs.map(spec => {
         if (spec.kind !== "audio") throw Error("Expected an audio export");
-        const id = "sample-audio-" + i;
+        const id = "sample-audio-" + nextId++;
         const name = spec.input.split("/").pop()!;
-        const output = "/samples/out/" + name.split(".")[0] + (spec.codec === "wavpack" ? ".wv" : ".m4a");
+        const ext = { wavpack: "wv", flac: "flac", alac: "m4a", aac: "m4a", opus: "opus", mp3: "mp3" };
+        const output = "/samples/out/" + name.split(".")[0] + "." + ext[spec.codec];
         jobs[id] = {
           ...done, id, spec, name, output, plannedOutput: output, source: null, elapsedMs: 2400,
           outputSize: 5300000, plan: null, logPath: null,

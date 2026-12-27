@@ -1,5 +1,12 @@
 # 测试记录
 
+## FLAC 压缩等级（v0.1.8）
+
+- 用同一段 3 秒、48 kHz、24 位双声道合成 WAV 实跑队列。源文件为 864,102 字节，Level 5、默认 Level 8、Level 12 分别输出 255,024、227,811、220,379 字节。三个文件均通过完整解码、采样率、声道和 PCM SHA-256 校验。源文件逐字节不变。这组体积仅代表该测试信号。
+- `flac_levels_are_explicit_validated_and_optional_for_old_jobs` 覆盖编码参数、非法等级、非 FLAC 编码和旧任务兼容。恢复历史任务不会补写等级。`flac_levels_round_trip_the_same_pcm_and_keep_each_queue_snapshot` 在暂停队列中验证每个任务的设置、序列化与恢复，再启动实际编码。
+- macOS 本地通过 146 项 Rust 单元测试、53 项集成测试、24 项前端单测和 21 项浏览器交互测试。Clippy 与 Windows MSVC 核心代码交叉检查通过。
+- `npm run design:verify` 生成 357 张模拟数据截图，未检测到布局问题。另在 WKWebView 的 1280、920、768、390、320 像素宽度下验证默认等级、逐档切换和摘要。窄屏为响应式预览。
+
 ## 分段试压与压缩保护（v0.1.7）
 
 在 Apple Silicon 上用合成素材运行 `FRAMEEASE_REQUIRE_RIFE=1 cargo test -p fe-core --no-fail-fast -- --test-threads=2`，145 项单元测试和 52 项集成测试通过。另通过 Windows MSVC 目标的核心代码交叉检查。

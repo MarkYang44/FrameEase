@@ -466,7 +466,7 @@ async fn adding_video_does_not_resume_paused_audio() {
     let r = rig().await;
     r.engine.set_paused(true);
     let mut ids = r.engine.enqueue(vec![JobSpec::Audio(AudioSpec {
-        input: media("h264_aac.mp4"), stream_index: 1, codec: AudioCodec::Aac, bitrate_kbps: 96, output: out(&r.out_dir()),
+        input: media("h264_aac.mp4"), stream_index: 1, codec: AudioCodec::Aac, bitrate_kbps: 96, flac_level: None, output: out(&r.out_dir()),
     })]);
     ids.extend(r.engine.enqueue(vec![convert(media("no_audio.mp4"), VideoCodec::H264, VideoMode::Lossy, Container::Mp4, &r.out_dir())]));
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -614,7 +614,7 @@ async fn audio_files_and_selected_video_tracks_are_encoded_and_verified() {
         .arg(&wav).status().unwrap().success());
     let original = std::fs::read(&wav).unwrap();
     let make = |input, stream_index, codec| JobSpec::Audio(AudioSpec {
-        input, stream_index, codec, bitrate_kbps: 96, output: out(&r.out_dir()),
+        input, stream_index, codec, bitrate_kbps: 96, flac_level: None, output: out(&r.out_dir()),
     });
     for codec in [AudioCodec::Aac, AudioCodec::Mp3, AudioCodec::Opus] {
         let ids = r.engine.enqueue(vec![make(wav.clone(), 0, codec)]);
@@ -638,10 +638,46 @@ async fn audio_files_and_selected_video_tracks_are_encoded_and_verified() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn flac_levels_round_trip_the_same_pcm_and_keep_each_queue_snapshot() {
+    let r = rig().await;
+    let wav = r.dir.path().join("Stereo 24-bit.wav");
+    assert!(std::process::Command::new(ffmpeg().ffmpeg)
+        .args(["-v", "error", "-f", "lavfi", "-i",
+               "aevalsrc=0.3*sin(2*PI*220*t)|0.2*sin(2*PI*330*t):s=48000:d=3", "-c:a", "pcm_s24le"])
+        .arg(&wav).status().unwrap().success());
+    let original = std::fs::read(&wav).unwrap();
+    r.engine.set_paused(true);
+    let make = |flac_level| JobSpec::Audio(AudioSpec {
+        input: wav.clone(), stream_index: 0, codec: AudioCodec::Flac, flac_level,
+        bitrate_kbps: 0, output: out(&r.out_dir()),
+    });
+    let ids = r.engine.enqueue(vec![make(Some(5)), make(None), make(Some(12))]);
+    let queue = QueueFile { version: QUEUE_VERSION, paused: true, jobs: r.engine.jobs() };
+    let saved: QueueFile = serde_json::from_slice(&serde_json::to_vec(&queue).unwrap()).unwrap();
+    for (job, level) in saved.jobs.iter().zip([5, 8, 12]) {
+        assert_eq!(job.spec, make(Some(level)));
+    }
+    r.engine.set_paused(false);
+    let jobs = wait_terminal(&r.engine, &ids, T).await;
+    for (job, level) in jobs.iter().zip([5, 8, 12]) {
+        assert_done(job);
+        assert_eq!(job.plan.as_ref().unwrap().quality, Some(format!("lossless:level={level}")));
+        assert!(check_ok(job, "audioSamples") && check_ok(job, "decode"));
+        let result = probe(job.output.as_ref().unwrap()).await;
+        let track = &result.audio[0];
+        assert_eq!(track.codec, "flac");
+        assert_eq!((track.sample_rate, track.channels, track.bits_per_sample), (Some(48000), 2, Some(24)));
+        println!("FLAC level {level}: {} -> {} bytes, verified", original.len(), result.size);
+    }
+    assert_eq!(std::fs::read(&wav).unwrap(), original);
+    assert!(part_files(r.dir.path()).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn lossless_audio_preserves_samples_channels_and_selected_stream() {
     let r = rig().await;
     let make = |input, stream_index, codec| JobSpec::Audio(AudioSpec {
-        input, stream_index, codec, bitrate_kbps: 0, output: out(&r.out_dir()),
+        input, stream_index, codec, bitrate_kbps: 0, flac_level: None, output: out(&r.out_dir()),
     });
     for (pcm, channels, codec, ext) in [
         ("pcm_s16le", "2", AudioCodec::Flac, "flac"),
@@ -698,7 +734,7 @@ async fn lossless_audio_rejects_different_samples_even_if_format_matches() {
     }
     let source = probe(&input).await;
     let spec = AudioSpec {
-        input, stream_index: 0, codec: AudioCodec::Flac, bitrate_kbps: 0, output: out(dir.path()),
+        input, stream_index: 0, codec: AudioCodec::Flac, bitrate_kbps: 0, flac_level: None, output: out(dir.path()),
     };
     let plan = plan_audio_file(&spec, &source, &PlanEnv {
         caps: &capabilities().await, threads: 1, temp_output: &output, work_dir: dir.path(), keyframes: None,

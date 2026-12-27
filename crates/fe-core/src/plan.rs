@@ -1403,6 +1403,11 @@ pub fn plan_audio_file(spec: &AudioSpec, media: &MediaInfo, env: &PlanEnv) -> Re
     if !lossless && !matches!(kbps, 64 | 96 | 128 | 160 | 192 | 256 | 320) {
         return Err(Notice::new("audioSettingsInvalid"));
     }
+    if let Some(level) = spec.flac_level
+        && (spec.codec != AudioCodec::Flac || !matches!(level, 5 | 8 | 12))
+    {
+        return Err(Notice::new("audioSettingsInvalid"));
+    }
     if lossless {
         // The normal FLAC and Apple Lossless encoders quantize floats and 32-bit integers.
         let fmt = track.sample_fmt.as_deref().unwrap_or_default().trim_end_matches('p');
@@ -1420,12 +1425,18 @@ pub fn plan_audio_file(spec: &AudioSpec, media: &MediaInfo, env: &PlanEnv) -> Re
     let mut args = head();
     args.extend(["-xerror".into(), "-i".into(), ff_path(&media.path), "-map".into(), format!("0:{}", track.index)]);
     args.extend(strs(&["-vn", "-sn", "-dn", "-map_chapters", "-1", "-c:a", encoder]));
-    if !lossless {
+    let quality = if let Some(level) = spec.flac_level {
+        args.extend(["-compression_level".into(), level.to_string()]);
+        format!("lossless:level={level}")
+    } else if lossless {
+        "lossless".into()
+    } else {
         args.extend(["-b:a".into(), format!("{kbps}k")]);
         if track.channels > 2 {
             args.extend(strs(&["-ac", "2"]));
         }
-    }
+        format!("bitrate:{kbps}")
+    };
     if !spec.output.keep_metadata {
         args.extend(strs(&["-map_metadata", "-1"]));
     }
@@ -1454,7 +1465,7 @@ pub fn plan_audio_file(spec: &AudioSpec, media: &MediaInfo, env: &PlanEnv) -> Re
         summary: PlanSummary {
             kind: "audio".into(), video: "none".into(), audio: codec.into(), subtitles: "none".into(),
             container: spec.extension().into(), encoder: Some(encoder.into()), lossless,
-            quality: Some(if lossless { "lossless".into() } else { format!("bitrate:{kbps}") }),
+            quality: Some(quality),
             est_size: estimate, est_reliability: if estimate.is_some() { "estimate" } else { "unknown" }.into(),
             threads: Some(1), ..Default::default()
         },
@@ -1852,6 +1863,45 @@ mod tests {
 
     fn has(a: &[String], seq: &[&str]) -> bool {
         a.windows(seq.len()).any(|w| w.iter().zip(seq).all(|(x, y)| x == y))
+    }
+
+    #[test]
+    fn flac_levels_are_explicit_validated_and_optional_for_old_jobs() {
+        let m = media("pcm_audio");
+        let c = caps();
+        let env = PlanEnv {
+            caps: &c, threads: 1, temp_output: Path::new("/out/result.part"),
+            work_dir: Path::new("/work/job"), keyframes: None,
+        };
+        let old = serde_json::json!({
+            "kind": "audio", "input": m.path, "streamIndex": 1, "codec": "flac",
+            "output": OutputSettings::default(),
+        });
+        let JobSpec::Audio(mut spec) = serde_json::from_value(old).unwrap() else { panic!() };
+        let legacy = plan_audio_file(&spec, &m, &env).unwrap();
+        assert!(!has(&args(&legacy), &["-compression_level"]));
+        assert!(serde_json::to_value(&spec).unwrap().get("flacLevel").is_none());
+        for level in [5, 8, 12] {
+            spec.flac_level = Some(level);
+            let encoded = serde_json::to_value(&spec).unwrap();
+            assert_eq!(encoded["flacLevel"], level);
+            let saved: AudioSpec = serde_json::from_value(encoded).unwrap();
+            let plan = plan_audio_file(&saved, &m, &env).unwrap();
+            assert!(has(&args(&plan), &["-c:a", "flac", "-compression_level", &level.to_string()]));
+            assert!(!has(&args(&plan), &["-b:a"]));
+            assert_eq!(plan.expected, legacy.expected);
+        }
+        for level in [0, 6, 9, 13, 255] {
+            spec.flac_level = Some(level);
+            assert_eq!(plan_audio_file(&spec, &m, &env).unwrap_err().code, "audioSettingsInvalid");
+        }
+        spec.codec = AudioCodec::Aac;
+        spec.bitrate_kbps = 128;
+        spec.flac_level = Some(8);
+        assert_eq!(plan_audio_file(&spec, &m, &env).unwrap_err().code, "audioSettingsInvalid");
+        spec.flac_level = None;
+        let aac = args(&plan_audio_file(&spec, &m, &env).unwrap());
+        assert!(has(&aac, &["-b:a", "128k"]) && !has(&aac, &["-compression_level"]));
     }
 
     fn issue_codes(e: PlanError) -> Vec<String> {
