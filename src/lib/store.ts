@@ -163,7 +163,6 @@ export async function submitBatch(specs: JobSpec[]) {
   return ids;
 }
 
-let subscribed = false;
 let previewSeq = 0;
 
 export const useStore = create<Store>((set, get) => {
@@ -197,9 +196,9 @@ export const useStore = create<Store>((set, get) => {
       return { jobs: { ...st.jobs, [job.id]: job }, order: exists ? st.order : [...st.order, job.id] };
     });
 
+  let listeners: Promise<void> | undefined;
+  let bootId = 0;
   async function subscribe() {
-    if (subscribed) return;
-    subscribed = true;
     await on<Job>("fe://job", upsert);
     await on<string[]>("fe://removed", (ids) =>
       set((st) => {
@@ -240,8 +239,13 @@ export const useStore = create<Store>((set, get) => {
     closeRequest: null,
 
     async boot() {
-      await subscribe();
+      // React remounts and backend-ready events can overlap startup. Only
+      // the latest snapshot may replace preferences or queue state.
+      const id = ++bootId;
+      await (listeners ??= subscribe());
+      if (id !== bootId) return;
       const b = await api.bootstrap();
+      if (id !== bootId) return;
       setLocale(b.config.locale);
       applyTheme(b.config.theme);
       const jobs: Record<string, Job> = {};

@@ -292,19 +292,24 @@ impl Engine {
 
     /// Remove jobs from the queue. Running ones are cancelled first.
     pub fn remove(&self, ids: &[JobId]) -> usize {
+        let ids: HashSet<_> = ids.iter().collect();
         let mut removed = Vec::new();
         {
             let mut st = self.inner.lock();
-            for id in ids {
-                if let Some(r) = st.running.get(id).cloned() {
+            let State { jobs, running, remove_after, last_emit, .. } = &mut *st;
+            jobs.retain(|j| {
+                if !ids.contains(&j.id) { return true; }
+                if !j.state.is_terminal() && let Some(r) = running.get(&j.id) {
                     *lock(&r.reason) = Some(Stop::User);
                     r.cancel.cancel();
-                    st.remove_after.insert(id.clone());
-                } else if let Some(pos) = st.jobs.iter().position(|j| &j.id == id) {
-                    st.jobs.remove(pos);
-                    removed.push(id.clone());
+                    remove_after.insert(j.id.clone());
+                    return true;
                 }
-            }
+                remove_after.remove(&j.id);
+                last_emit.remove(&j.id);
+                removed.push(j.id.clone());
+                false
+            });
         }
         if !removed.is_empty() {
             self.inner.sink.removed(&removed);
@@ -862,6 +867,7 @@ impl Inner {
                 let mut st = inner.lock();
                 st.running.remove(&id);
                 if st.remove_after.remove(&id) {
+                    st.last_emit.remove(&id);
                     st.jobs.retain(|j| j.id != id);
                     true
                 } else {
@@ -1300,83 +1306,67 @@ impl Inner {
                 }
             }
         }
-        match result {
-            Ok(path) => {
-                let stamp = file_stamp(&path);
-                let size = stamp.map(|s| s.0).or_else(|| path.metadata().ok().map(|m| m.len()));
-                self.update(id, true, |j| {
+        let output = result.as_deref().ok();
+        let stamp = output.and_then(file_stamp);
+        let size = stamp.map(|s| s.0).or_else(|| output?.metadata().ok().map(|m| m.len()));
+        // Publish one complete snapshot. A listener may immediately retry or
+        // remove the job while this worker is still writing its history row.
+        let job = self.update(id, true, |j| {
+            if result.is_err() { cleanup(j); }
+            manifest_status = match result {
+                Ok(path) => {
                     let _ = j.transition(JobState::Done);
-                    j.output = Some(path.clone());
+                    j.output = Some(path);
                     j.output_stamp = stamp;
                     j.output_size = size;
                     j.progress = 1.0;
                     j.temp_files.clear();
-                });
-                manifest_status = Some("完成");
-            }
-            Err(Fail::Stopped) if stop == Some(Stop::Shutdown) => {
-                self.update(id, true, |j| {
-                    cleanup(j);
+                    Some("完成")
+                }
+                Err(Fail::Stopped) if stop == Some(Stop::Shutdown) => {
                     let _ = j.transition(JobState::Waiting);
                     j.interrupted = true;
                     j.progress = 0.0;
-                });
-            }
-            Err(Fail::Stopped) => {
-                self.update(id, true, |j| {
-                    cleanup(j);
+                    None
+                }
+                Err(Fail::Stopped) => {
                     let _ = j.transition(JobState::Cancelled);
-                });
-                manifest_status = Some("已取消");
-            }
-            Err(Fail::Skipped(p)) => {
-                self.update(id, true, |j| {
-                    cleanup(j);
+                    Some("已取消")
+                }
+                Err(Fail::Skipped(p)) => {
                     let _ = j.transition(JobState::Cancelled);
                     j.error = Some(JobError { notice: Notice::new("skippedExisting").with("path", p.display()), stage, detail: None });
-                });
-                manifest_status = Some("已跳过");
-            }
-            Err(Fail::BelowSavings { min, bytes }) => {
-                self.update(id, true, |j| {
-                    cleanup(j);
+                    Some("已跳过")
+                }
+                Err(Fail::BelowSavings { min, bytes }) => {
                     let _ = j.transition(JobState::Skipped);
                     j.planned_output = None;
                     j.progress = 1.0;
                     j.warnings.push(Notice::new("savingsNotMet").with("min", min).with("bytes", bytes));
-                });
-                manifest_status = Some("已跳过（未达到节省比例）");
-            }
-            Err(Fail::Needs(issues)) => {
-                self.update(id, true, |j| {
-                    cleanup(j);
+                    Some("已跳过（未达到节省比例）")
+                }
+                Err(Fail::Needs(issues)) => {
                     if j.transition(JobState::NeedsInput).is_err() {
                         let _ = j.transition(JobState::Failed);
                     }
                     j.issues = issues;
-                });
-            }
-            Err(Fail::Error(notice, st, detail)) => {
-                self.update(id, true, |j| {
-                    cleanup(j);
+                    None
+                }
+                Err(Fail::Error(notice, st, detail)) => {
                     let _ = j.transition(JobState::Failed);
                     j.error = Some(JobError { notice, stage: if st == JobState::Failed { stage } else { st }, detail });
-                    j.can_retry_cpu = can_retry_cpu(j, &self.caps());
-                });
-                manifest_status = Some("失败");
-            }
-            Err(Fail::Verify(report)) => {
-                self.update(id, true, |j| {
-                    cleanup(j);
+                    Some("失败")
+                }
+                Err(Fail::Verify(report)) => {
                     let _ = j.transition(JobState::Failed);
                     j.error = Some(verification_error(&report));
                     j.verify = Some(report);
-                    j.can_retry_cpu = can_retry_cpu(j, &self.caps());
-                });
-                manifest_status = Some("校验失败");
+                    Some("校验失败")
+                }
+            };
+            if j.state == JobState::Failed {
+                j.can_retry_cpu = can_retry_cpu(j, &self.caps());
             }
-        }
-        let job = self.update(id, true, |j| {
             if j.state.is_terminal() {
                 j.finished_at = Some(now_ms());
             }

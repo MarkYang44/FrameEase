@@ -1,16 +1,40 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { api } from "./api";
 import { useStore, type Staged } from "./store";
-import type { Capabilities, JobSettings, QueueStatus } from "./types";
+import type { Bootstrap, Capabilities, JobSettings, QueueStatus } from "./types";
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   useStore.setState(useStore.getInitialState());
 });
 
 const settings = { audio: { mode: "copy", onIncompatible: "ask" } } as JobSettings;
 const ready = (path: string): Staged => ({
   path, info: {} as Staged["info"], loading: false, error: null, preview: null,
+});
+
+it("shares startup listeners and ignores a late snapshot after a newer boot", async () => {
+  vi.stubGlobal("location", { search: "?still" });
+  vi.stubGlobal("document", { documentElement: { dataset: {} } });
+  const { boot } = useStore.getState();
+  const { invoke } = await import("./mock");
+  const snapshot = await invoke<Bootstrap>("bootstrap");
+  snapshot.init = { kind: "pending" };
+  let release!: (data: Bootstrap) => void;
+  const apiBoot = vi.spyOn(api, "bootstrap").mockResolvedValue(snapshot)
+    .mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+  const first = Promise.all([boot(), boot()]);
+  await vi.waitFor(() => expect(apiBoot).toHaveBeenCalled());
+  await boot();
+  vi.spyOn(api, "configSet").mockResolvedValue();
+  useStore.getState().setConfig(c => { c.locale = "en"; c.theme = "dark"; });
+  release(snapshot);
+  await first;
+  expect(useStore.getState().config).toMatchObject({ locale: "en", theme: "dark" });
+  expect(document.documentElement.lang).toBe("en");
+  expect(document.documentElement.dataset.theme).toBe("dark");
+  expect(apiBoot).toHaveBeenCalledTimes(2);
 });
 
 it("previews and queues only the chosen per-file encoder without changing the defaults", async () => {

@@ -9,6 +9,7 @@ const sizes = [
   [1280, 820], [desktop, 620], [768, 1024], [390, 844], [320, 568],
 ];
 const modes = [["zh-CN", "light"], ["en", "dark"]] as const;
+type Mode = typeof modes[number];
 
 async function closeNotification(page: Page) {
   const toast = page.locator('[data-sonner-toast][data-visible="true"]').first();
@@ -18,11 +19,15 @@ async function closeNotification(page: Page) {
 }
 
 // Check scroll containers as well as the viewport. A clipped panel can mask a page-level pass.
-async function inspect(page: Page) {
-  return page.evaluate(async () => {
+async function inspect(page: Page, mode?: Mode) {
+  return page.evaluate(async expected => {
     await document.fonts.ready;
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const issues = new Set<string>();
+    const { lang, dataset } = document.documentElement;
+    if (expected && (lang !== expected[0] || dataset.theme !== expected[1])) {
+      issues.add(`Unexpected preview mode: ${lang} ${dataset.theme}`);
+    }
     const nodes = (s: string) => [...document.querySelectorAll<HTMLElement>(s)].filter(e => e.offsetWidth);
     const label = (e: Element) => e.classList[0] || e.tagName;
     const groups = ".app,.main,.convert,.pane-switch,.work,.page,.inspector,.summary,.item,.block,.row,.dialog,.menu,.table,.kv,.seg,.checks,.toolbar,.queue-controls,.section__head,.audio-file,.audio-file__source,.dialog__actions,.item__main,.details,.nav,.banner,.drop,.flac-trial,.batch-progress";
@@ -51,7 +56,7 @@ async function inspect(page: Page) {
       });
     }
     return [...issues];
-  });
+  }, mode);
 }
 
 function report(dir: string, captures: Capture[]) {
@@ -70,10 +75,10 @@ test("render and inspect FrameEase layouts", async ({context}, info) => {
   mkdirSync(dir, {recursive:true});
   const captures: Capture[] = [];
   const errors: string[] = [];
-  const capture = async (page: Page, name: string) => {
+  const capture = async (page: Page, name: string, mode?: Mode) => {
     await page.mouse.move(0, 0);
     const file = name + ".png";
-    const issues = await inspect(page);
+    const issues = await inspect(page, mode);
     await page.screenshot({ path: dir + "/" + file, animations: "disabled" });
     captures.push({file, issues});
   };
@@ -85,8 +90,9 @@ test("render and inspect FrameEase layouts", async ({context}, info) => {
         headers: {"access-control-allow-origin":"*"},
       }));
       page.on("pageerror", error => errors.push(error.message));
-      for (const [locale, theme] of modes) {
-        const snap = (state: string) => capture(page, [width,locale,theme,state].join("-"));
+      for (const mode of modes) {
+        const [locale, theme] = mode;
+        const snap = (state: string) => capture(page, [width, ...mode, state].join("-"), mode);
         await page.setViewportSize({width,height});
         await page.goto("/?still");
         await page.waitForFunction(() => !!window.__fe?.getState().choice);

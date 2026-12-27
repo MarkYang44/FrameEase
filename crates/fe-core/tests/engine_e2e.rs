@@ -501,10 +501,54 @@ async fn filtered_batch_retry_respects_pause_snapshots_and_terminal_states() {
     assert_eq!(after[2].state, JobState::Failed);
     assert_eq!(after[1], jobs[1]);
     assert_eq!(r.engine.clear_finished(), 1);
+    assert!(r.engine.job(&ids[1]).is_none());
     r.engine.shutdown().await;
+    // A listener can retry or clear a job on the very first terminal event.
+    for job in r.sink.jobs.lock().unwrap().iter().filter(|j| j.state.is_terminal()) {
+        assert!(job.finished_at.is_some(), "incomplete terminal snapshot: {:?}", job.state);
+    }
     let rows = fe_core::manifest::history(&r.manifest()).unwrap();
     assert!(rows.iter().any(|row| row.source.ends_with("h264_aac.mp4") && row.status == "done"));
     assert_eq!(rows.iter().filter(|row| row.status == "failed").count(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clearing_on_the_first_completion_event_preserves_history() {
+    use fe_core::engine::{Engine, EventSink};
+    use std::sync::{Arc, OnceLock, Weak};
+
+    #[derive(Default)]
+    struct ClearOnDone {
+        engine: OnceLock<Weak<Engine>>,
+        cleared: OnceLock<usize>,
+    }
+    impl EventSink for ClearOnDone {
+        fn job(&self, j: &fe_core::job::Job) {
+            if j.state == JobState::Done {
+                let engine = self.engine.get().unwrap().upgrade().unwrap();
+                self.cleared.get_or_init(|| engine.clear_finished());
+            }
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config(dir.path(), ffmpeg());
+    let csv = cfg.manifest_path.clone();
+    let sink = Arc::new(ClearOnDone::default());
+    let engine = Arc::new(Engine::start(cfg, capabilities().await, sink.clone()).await);
+    sink.engine.set(Arc::downgrade(&engine)).unwrap();
+    engine.enqueue(vec![convert(media("h264_aac.mp4"), VideoCodec::H264, VideoMode::Copy, Container::Mp4, dir.path())]);
+    tokio::time::timeout(T, async {
+        while sink.cleared.get().is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.unwrap();
+    engine.shutdown().await;
+    assert_eq!(sink.cleared.get(), Some(&1));
+    assert!(engine.jobs().is_empty());
+    let rows = fe_core::manifest::history(&csv).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].status, "done");
+    assert!(Path::new(&rows[0].output).is_file());
 }
 
 #[tokio::test(flavor = "multi_thread")]
