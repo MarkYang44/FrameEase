@@ -1,7 +1,13 @@
 import { t } from "./i18n";
-import type { JobSettings } from "./types";
+import type { JobSettings, VideoStream } from "./types";
 
 export const LEVELS = { high: 25, balanced: 50, small: 75 } as const;
+
+export function canSuggest(s: JobSettings, video?: VideoStream) {
+  const { transforms: f, mode, rate } = s.video;
+  return video?.hdr === "sdr" && mode === "lossy" && !f.rife && !f.crop && !f.rotate && !f.fps &&
+    s.subtitles.mode !== "burn" && (rate.kind === "level" || rate.kind === "native");
+}
 
 export function savingsEligible(s: JobSettings) {
   return s.video.mode === "lossy" && !s.video.transforms.rife && !s.trim;

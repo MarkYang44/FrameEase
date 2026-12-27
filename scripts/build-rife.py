@@ -77,7 +77,7 @@ if sys.platform == "darwin":
     run(["tar", "xf", "mvk.tar"], check=True)
     frameworks = ["Foundation", "Accelerate", "Metal", "QuartzCore", "AppKit", "CoreGraphics", "IOKit", "IOSurface", "CoreVideo"]
     exe = out / "frameease-rife"
-    run(["clang++", "-std=c++17", "-O3", "-fno-rtti", "-Wno-deprecated-declarations",
+    run(["clang++", "-std=c++17", "-O3", "-fno-rtti", "-Wl,-dead_strip", "-Wno-deprecated-declarations",
          "-I", "ncnn.framework/Headers/ncnn", "-I", "src", "-I", "MoltenVK/MoltenVK/include",
          native / "stream.cpp", "inference.cpp", "src/warp.cpp",
          "ncnn.framework/ncnn", "glslang.framework/glslang", "openmp.framework/openmp",
@@ -97,7 +97,7 @@ elif sys.platform == "win32":
     exe = out / "frameease-rife.exe"
     run(["cl", "/nologo", "/std:c++17", "/O2", "/MD", "/EHsc", "/utf-8", "/openmp", "/DNOMINMAX", "/I", sdk / "include/ncnn",
          "/I", "src", native / "stream.cpp", "inference.cpp", "warp.cpp", *sorted((sdk / "lib").glob("*.lib")),
-         "/link", "/OUT:" + str(exe)], check=True)
+         "/link", "/OPT:REF", "/OPT:ICF", "/OUT:" + str(exe)], check=True)
     redist = Path(os.environ["VCToolsRedistDir"]) / "x64"
     # The VC toolset number changes with the runner. Include only the worker's imports.
     for name in ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll", "vcomp140.dll"):

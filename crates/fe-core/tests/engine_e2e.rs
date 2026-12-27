@@ -479,6 +479,35 @@ async fn adding_video_does_not_resume_paused_audio() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn filtered_batch_retry_respects_pause_snapshots_and_terminal_states() {
+    let r = rig().await;
+    let invalid = convert(media("corrupt_random.mkv"), VideoCodec::H264, VideoMode::Lossy, Container::Mp4, &r.out_dir());
+    let good = convert(media("h264_aac.mp4"), VideoCodec::H264, VideoMode::Copy, Container::Mp4, &r.out_dir());
+    let ids = r.engine.enqueue(vec![invalid.clone(), good.clone(), invalid.clone()]);
+    let jobs = wait_terminal(&r.engine, &ids, T).await;
+    assert_done(&jobs[1]);
+    assert_eq!(jobs[0].state, JobState::Failed);
+    r.engine.set_paused(true);
+    let more = r.engine.enqueue(vec![good.clone(), good.clone()]);
+    assert!(r.engine.cancel(&more[0]));
+    assert_eq!(r.engine.retry_many(&[ids[0].clone(), ids[0].clone(), ids[1].clone(), more[0].clone(), more[1].clone(), "gone".into()]), 2);
+    assert!(!r.engine.retry(&ids[0]));
+    assert!(r.engine.status().paused);
+    let after = r.engine.jobs();
+    assert_eq!(after[0].spec, invalid);
+    assert_eq!(after[3].spec, good);
+    assert_eq!(after[0].state, JobState::Waiting);
+    assert!(after[0].error.is_none() && after[0].finished_at.is_none());
+    assert_eq!(after[2].state, JobState::Failed);
+    assert_eq!(after[1], jobs[1]);
+    assert_eq!(r.engine.clear_finished(), 1);
+    r.engine.shutdown().await;
+    let rows = fe_core::manifest::history(&r.manifest()).unwrap();
+    assert!(rows.iter().any(|row| row.source.ends_with("h264_aac.mp4") && row.status == "done"));
+    assert_eq!(rows.iter().filter(|row| row.status == "failed").count(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn paused_queue_holds_jobs_and_respects_reordering() {
     let r = rig().await;
     r.engine.set_paused(true);
@@ -566,6 +595,11 @@ async fn rife_streams_sixty_fps_and_preserves_audio() {
         let inferred = log.split("inferred=").nth(1).and_then(|s| s.lines().next())
             .and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0);
         assert!(inferred > 0, "Expected interpolated frames in worker log: {log}");
+        let stats = job.stats.rife.expect("worker must report completed inferences");
+        assert_eq!(stats.inferred, inferred);
+        assert!(stats.fps.is_finite() && stats.fps > 0.0);
+        assert!((1..=4).contains(&stats.depth));
+        assert!(stats.gpu || stats.depth == 1);
         let m = probe(job.output.as_ref().unwrap()).await;
         assert_eq!(m.main_video().unwrap().fps, Some(f64::from(rate.value())));
         assert!(check_ok(&job, "streamCopy:1") && check_ok(&job, "decode") && check_ok(&job, "rifeFps"));
@@ -603,6 +637,65 @@ async fn rife_with_videotoolbox() {
     let job = wait_terminal(&r.engine, &ids, T).await.remove(0);
     assert_done(&job);
     assert!(check_ok(&job, "rifeFps") && check_ok(&job, "frameCount"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn audio_comparison_decodes_aligned_bounded_pairs_and_rejects_stale_results() {
+    use fe_core::trial::audio_compare;
+    use tokio_util::sync::CancellationToken;
+    let r = rig().await;
+    let wav = r.dir.path().join("A & B.wav");
+    assert!(std::process::Command::new(ffmpeg().ffmpeg)
+        .args(["-v", "error", "-f", "lavfi", "-i",
+            "aevalsrc=0.3*sin(2*PI*(220+t)*t)|0.2*sin(2*PI*771*t):s=48000:d=16", "-c:a", "pcm_s24le"])
+        .arg(&wav).status().unwrap().success());
+    let token = CancellationToken::new();
+    let ff = ffmpeg();
+    for codec in [AudioCodec::Flac, AudioCodec::Aac, AudioCodec::Mp3, AudioCodec::Opus] {
+        let ids = r.engine.enqueue(vec![JobSpec::Audio(AudioSpec {
+            input: wav.clone(), stream_index: 0, codec, bitrate_kbps: if codec.is_lossless() { 0 } else { 192 },
+            flac_level: None, min_savings: None, output: out(&r.out_dir()),
+        })]);
+        let j = wait_terminal(&r.engine, &ids, T).await.remove(0);
+        assert_done(&j);
+        for start in [0.0_f64, 7.5] {
+            let pcm = audio_compare(&ff.ffmpeg, &j, start, &token).await.unwrap();
+            assert_eq!(pcm.len(), ((16.0-start).min(12.0)*48000.0) as usize * 16);
+            let mut error = 0.0;
+            for frame in pcm.as_chunks::<16>().0 {
+                if codec.is_lossless() { assert_eq!(frame[..8], frame[8..]); }
+                for ch in [0, 4] {
+                    let f = |i: usize| f32::from_le_bytes(frame[i..i+4].try_into().unwrap());
+                    error += f64::from(f(ch) - f(ch+8)).powi(2);
+                }
+            }
+            let rms = (error * 8.0 / pcm.len() as f64).sqrt();
+            assert!(rms < 0.025, "{codec:?} at {start}s, RMS error {rms}");
+        }
+        let stop = CancellationToken::new();
+        stop.cancel();
+        assert!(audio_compare(&ff.ffmpeg, &j, 1.0, &stop).await.is_err());
+        assert!(audio_compare(&ff.ffmpeg, &j, f64::NAN, &token).await.is_err());
+        std::fs::write(j.output.as_ref().unwrap(), b"changed").unwrap();
+        assert!(audio_compare(&ff.ffmpeg, &j, 0.0, &token).await.is_err());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn comparison_uses_the_selected_stream_of_a_multitrack_video() {
+    let r = rig().await;
+    let ids = r.engine.enqueue(vec![JobSpec::Extract(ExtractSpec {
+        audio_workspace: true, input: media("multi_audio.mkv"), stream_index: 2, output: out(&r.out_dir()),
+    })]);
+    let j = wait_terminal(&r.engine, &ids, T).await.remove(0);
+    assert_done(&j);
+    for start in [0.0, 3.25] {
+        let pcm = fe_core::trial::audio_compare(&ffmpeg().ffmpeg, &j, start, &tokio_util::sync::CancellationToken::new()).await.unwrap();
+        let frames = pcm.as_chunks::<16>().0;
+        assert!(frames.len() > 24000);
+        assert!(frames.iter().any(|f| f[0..8] != [0; 8]));
+        assert!(frames.iter().all(|f| f[..8] == f[8..]));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

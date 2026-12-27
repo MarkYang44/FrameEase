@@ -375,6 +375,18 @@ pub async fn queue_retry(state: State<'_, AppState>, id: String) -> Res<bool> {
 }
 
 #[tauri::command]
+pub async fn queue_retry_many(state: State<'_, AppState>, ids: Vec<String>) -> Res<usize> {
+    Ok(engine(&state)?.retry_many(&ids))
+}
+
+#[tauri::command]
+pub async fn queue_history(state: State<'_, AppState>) -> Res<Vec<fe_core::manifest::HistoryRow>> {
+    let path = engine(&state)?.manifest_status().path;
+    tauri::async_runtime::spawn_blocking(move || fe_core::manifest::history(&path))
+        .await.map_err(|e| e.to_string())?.map_err(|_| "backend.historyFailed".into())
+}
+
+#[tauri::command]
 pub async fn queue_remove(state: State<'_, AppState>, ids: Vec<String>) -> Res<usize> {
     Ok(engine(&state)?.remove(&ids))
 }
@@ -451,6 +463,45 @@ pub async fn open_path(app: AppHandle, state: State<'_, AppState>, path: String)
         return Err("backend.fileMissing".into());
     }
     app.opener().open_path(path, None::<&str>).map_err(|e| e.to_string())
+}
+
+/// Build the URL here. No link from the API response or the webview is opened directly.
+fn release_url(asset: Option<&str>) -> Option<String> {
+    const BASE: &str = "https://github.com/MarkYang44/FrameEase/releases";
+    let Some(name) = asset else { return Some(format!("{BASE}/latest")) };
+    let (version, package) = name.strip_prefix("FrameEase_")?.split_once('_')?;
+    if !matches!(package, "aarch64.dmg" | "x64-setup.exe" | "windows-x64-portable.zip") {
+        return None;
+    }
+    let mut parts = version.split('.');
+    for _ in 0..3 {
+        let part = parts.next()?;
+        if !(1..=8).contains(&part.len()) || !part.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+    }
+    parts.next().is_none().then(|| format!("{BASE}/download/v{version}/{name}"))
+}
+
+#[test]
+fn only_official_release_assets_can_be_opened() {
+    assert!(release_url(None).unwrap().ends_with("/releases/latest"));
+    for package in ["aarch64.dmg", "x64-setup.exe", "windows-x64-portable.zip"] {
+        let name = format!("FrameEase_0.10.1_{package}");
+        assert_eq!(release_url(Some(&name)).unwrap(),
+            format!("https://github.com/MarkYang44/FrameEase/releases/download/v0.10.1/{name}"));
+    }
+    for name in ["https://example.com", "FrameEase_../../1_aarch64.dmg", "FrameEase_1.0_aarch64.dmg",
+        "FrameEase_0.2.0.1_x64-setup.exe", "FrameEase_1.2.3_x64-setup.exe?x"] {
+        assert_eq!(release_url(Some(name)), None);
+    }
+}
+
+#[tauri::command]
+pub async fn open_release(app: AppHandle, asset: Option<String>) -> Res<()> {
+    let url = release_url(asset.as_deref()).ok_or("backend.releaseFailed")?;
+    app.opener().open_url(url, None::<&str>)
+        .map_err(|_| "backend.releaseFailed".into())
 }
 
 /// Tail of a job's backend log (bounded, for the log viewer).
@@ -582,6 +633,18 @@ fn trial_error(error: TrialError) -> String {
         TrialError::Failed(d) => d.lines().last().unwrap_or("trial failed").to_string(),
         TrialError::NeedsSelfTest { .. } => "losslessNotVerified".into(),
     }
+}
+
+#[tauri::command]
+pub async fn audio_compare(
+    state: State<'_, AppState>, id: String, start: f64, request_id: u32,
+) -> Res<tauri::ipc::Response> {
+    let job = engine(&state)?.job(&id).ok_or("backend.jobMissing")?;
+    let ff = lock(&state.backend).clone().ok_or("backend.notReady")?;
+    let token = begin_trial(&state, request_id);
+    let _workspace = state.trial_workspace.lock().await;
+    let pcm = trial::audio_compare(&ff.ffmpeg, &job, start, &token).await?;
+    Ok(tauri::ipc::Response::new(pcm))
 }
 
 #[tauri::command]

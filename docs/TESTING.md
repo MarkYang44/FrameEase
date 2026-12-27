@@ -1,5 +1,13 @@
 # 测试记录
 
+## 逐文件推荐、补帧和音频试听（v0.2.0）
+
+- 本机 Apple Silicon 用随包 FFmpeg、ffprobe 和 RIFE 执行 `FRAMEEASE_REQUIRE_RIFE=1 cargo test -p fe-core --locked --no-fail-fast -- --test-threads=2`，152 项单元测试与 61 项集成测试通过。另验证了桌面端下载地址白名单、Windows MSVC 核心测试代码的交叉检查，以及 Clippy。
+- 使用合成 SDR 素材实测 CPU、VideoToolbox 试压，检查候选编码器、三个压缩档位、最弱片段分数、取消和清理。混合批次单独验证勾选项的实际入队参数。
+- 用同一段 640 × 360、15 → 60 fps 的合成素材循环测试，开始时限制下游读取速率再解除。新版并发降到 1 后回升，900 帧 RGB 输出与 v0.1.9 逐字节一致。另用 360p、720p、1080p 各三轮对比。生成帧计数不含复制帧，实际速率随硬件、片源和其他负载波动。
+- 对合成音频的开头和中间片段比较 FLAC、AAC、MP3、Opus 及提取的 AC-3，检查同步、取消、文件变动保护和切换时的播放位置。验证批量重试的状态过滤、暂停、重复 ID 和 CSV 内引号及换行。
+- `npm run design:verify` 通过 36 项前端单测、29 项浏览器交互测试和 477 张模拟数据截图检查。另用 WKWebView 实测 1280、920、768、390、320 像素宽度的推荐、历史和试听流程。桌面应用最小窗口为 920 × 620，更小尺寸仅为响应式预览。
+
 ## 批量音频（v0.1.9）
 
 - 本地 Apple Silicon 上用捆绑的 FFmpeg、ffprobe 和 RIFE 运行 `FRAMEEASE_REQUIRE_RIFE=1 cargo test -p fe-core --no-fail-fast -- --test-threads=2`。150 项单元测试和 56 项集成测试通过。Clippy 与 Windows MSVC 目标的核心测试代码交叉检查通过。

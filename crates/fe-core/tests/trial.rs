@@ -101,6 +101,76 @@ async fn rife_trial_trims_and_keeps_duration() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn smart_tests_compatible_encoders_and_applies_the_winning_snapshot() {
+    let mut caps = capabilities().await;
+    let work = tempfile::tempdir().unwrap();
+    let r = rig().await;
+    let mut args = req(VideoCodec::H264, VideoMode::Lossy);
+    args.input = media("h264_aac.mp4");
+    args.settings.output.dir = OutputDir::Custom;
+    args.settings.output.custom_dir = Some(r.out_dir());
+    args.settings.video.speed = Speed::Fast;
+    args.settings.video.hw_decode = false;
+    args.settings.video.encoder = Some("unavailable".into());
+    caps.encoders.retain(|e| e.name == "libx264" || e.name == "libx265");
+    let mut progress = vec![];
+    let result = trial::analyze(&ffmpeg(), &caps, &args, work.path(), &CancellationToken::new(),
+        trial::TrialMode::Smart, |i, n| progress.push((i, n))).await.unwrap();
+    let rec = result.recommendation.unwrap();
+    assert_eq!(rec.candidates.len(), 6);
+    for enc in ["libx264", "libx265"] {
+        assert_eq!(rec.candidates.iter().filter(|c| c.encoder == enc).count(), 3);
+    }
+    assert_eq!(progress.last(), Some(&(18, 18)));
+    let winner = rec.candidates.iter().find(|c| Some(&c.encoder) == result.summary.encoder.as_ref() && c.level == rec.level).unwrap();
+    assert_eq!(winner.est_full_bytes, result.est_full_bytes.unwrap());
+    assert_eq!(winner.score >= rec.threshold, rec.quality_met);
+    if rec.quality_met {
+        assert!(rec.candidates.iter().filter(|c| c.score >= rec.threshold).all(|c| c.est_full_bytes >= winner.est_full_bytes));
+    }
+    assert!(walk(work.path()).iter().all(|p| !p.is_file()), "batch measurements leave no clips");
+    let mut settings = args.settings.clone();
+    settings.video.codec = fe_core::encoders::get(&winner.encoder).unwrap().codec;
+    settings.video.encoder = Some(winner.encoder.clone());
+    settings.video.level = rec.level;
+    let ids = r.engine.enqueue(vec![JobSpec::Convert { input: args.input.clone(), settings }]);
+    let j = wait_terminal(&r.engine, &ids, std::time::Duration::from_secs(180)).await.remove(0);
+    assert_done(&j);
+    let plan = j.plan.unwrap();
+    assert_eq!(plan.encoder, result.summary.encoder);
+    assert_eq!(plan.quality, result.summary.quality);
+    args.settings.video.transforms.rife = true;
+    assert!(matches!(trial::analyze(&ffmpeg(), &caps, &args, work.path(), &CancellationToken::new(),
+        trial::TrialMode::Smart, |_, _| {}).await, Err(TrialError::Rejected(n)) if n.code == "trialNotComparable"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn smart_gpu_mode_only_recommends_available_hardware_and_supports_cancel() {
+    let work = tempfile::tempdir().unwrap();
+    let mut caps = capabilities().await;
+    let mut args = req(VideoCodec::H264, VideoMode::Lossy);
+    args.input = media("h264_aac.mp4");
+    args.settings.video.speed = Speed::Gpu;
+    args.duration = 1.0;
+    let mode = trial::TrialMode::Smart;
+    let cancel = CancellationToken::new();
+    if caps.usable("h264_videotoolbox") {
+        let result = trial::analyze(&ffmpeg(), &caps, &args, work.path(), &cancel, mode, |_, _| {}).await.unwrap();
+        assert!(result.summary.hw);
+        assert!(result.recommendation.unwrap().candidates.iter().all(|c| c.encoder.ends_with("_videotoolbox")));
+    }
+    caps.encoders.retain(|e| !e.hardware);
+    assert!(matches!(trial::analyze(&ffmpeg(), &caps, &args, work.path(), &cancel, mode, |_, _| {}).await,
+        Err(TrialError::Rejected(n)) if n.code == "smartNoEncoder"));
+    args.settings.video.speed = Speed::Fast;
+    let result = trial::analyze(&ffmpeg(), &caps, &args, work.path(), &cancel, mode, |done, _| {
+        if done == 1 { cancel.cancel(); }
+    }).await;
+    assert!(matches!(result, Err(TrialError::Cancelled)));
+    assert!(walk(work.path()).iter().all(|p| !p.is_file()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn three_samples_cover_the_source_and_recommend_real_settings() {
     let work = tempfile::tempdir().unwrap();
     let caps = capabilities().await;

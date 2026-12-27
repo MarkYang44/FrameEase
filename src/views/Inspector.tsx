@@ -15,6 +15,7 @@ export function Inspector() {
   const caps = useStore((st) => st.caps);
   const status = useStore((st) => st.status);
   const update = useStore((st) => st.updateSettings);
+  const codecTitle = useStore(st => st.staged.some(s => s.pick)) ? "smart.defaultCodec" : "ins.codec";
   if (!settings) return null;
   const v = settings.video;
   const lossy = v.mode === "lossy";
@@ -48,9 +49,9 @@ export function Inspector() {
         <PresetRow />
 
         <div className="ins__group">
-          <div className="ins__label">{t("ins.codec")}</div>
+          <div className="ins__label">{t(codecTitle)}</div>
           <Segmented
-            label={t("ins.codec")}
+            label={t(codecTitle)}
             value={v.codec}
             onChange={setCodec}
             options={[
@@ -720,9 +721,12 @@ function Summary() {
   const v = s.video;
   const q = choice?.quality;
   const min = minimumSavings(s);
-  const estimates = staged.map((x) => x.preview?.summary).filter(Boolean);
-  const reliable = estimates.length > 0 && estimates.every((e) => e!.estReliability !== "unknown" && e!.estSize);
-  const total = reliable ? estimates.reduce((a, e) => a + (e!.estSize ?? 0), 0) : null;
+  const picked = staged.filter(x => x.pick).length;
+  const estimates = staged.map(({ pick, preview }) => {
+    const plan = preview?.summary;
+    return pick?.bytes ?? (plan?.estReliability === "unknown" ? 0 : plan?.estSize ?? 0);
+  });
+  const total = estimates.every(Boolean) ? estimates.reduce((a, e) => a + e, 0) : 0;
   const quality =
     v.rate.kind === "bitrate"
       ? `${v.rate.kbps} kbps`
@@ -743,13 +747,16 @@ function Summary() {
       <div className="summary__line">
         <FileVideo2 size={14} />
         <span>
-          {v.transforms.rife && `RIFE ${v.transforms.rifeFps ?? "60"} fps · `}{t("sum.output", { codec: v.mode === "copy" ? t("sum.sourceCodec") : codecLabel(v.codec), container: s.output.container.toUpperCase() })}
+          {v.transforms.rife && `RIFE ${v.transforms.rifeFps ?? "60"} fps · `}{picked
+            ? [...new Set(staged.map(x => codecLabel(x.pick?.codec ?? v.codec)))].join(" / ") + " · " + s.output.container.toUpperCase()
+            : t("sum.output", { codec: v.mode === "copy" ? t("sum.sourceCodec") : codecLabel(v.codec), container: s.output.container.toUpperCase() })}
         </span>
       </div>
       <div className="summary__line">
         <Gauge size={14} />
         <span>
-          {v.mode === "lossy" && (
+          {picked > 0 && <strong>{t("smart.applied", { n: picked, total: staged.length })}</strong>}
+          {!picked && v.mode === "lossy" && (
             <>
               <strong>{t("common.lossy")}</strong>, {quality}
             </>

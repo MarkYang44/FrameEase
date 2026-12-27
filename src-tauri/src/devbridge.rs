@@ -157,6 +157,8 @@ async fn dispatch(app: &AppHandle, cmd: &str, a: Value) -> Result<Value, String>
         "queue_set_paused" => to(c::queue_set_paused(st(), arg(&a, "paused")?).await),
         "queue_cancel" => to(c::queue_cancel(st(), arg(&a, "id")?).await),
         "queue_retry" => to(c::queue_retry(st(), arg(&a, "id")?).await),
+        "queue_retry_many" => to(c::queue_retry_many(st(), arg(&a, "ids")?).await),
+        "queue_history" => to(c::queue_history(st()).await),
         "queue_remove" => to(c::queue_remove(st(), arg(&a, "ids")?).await),
         "queue_move" => to(c::queue_move(st(), arg(&a, "id")?, arg(&a, "to")?).await),
         "queue_clear_finished" => to(c::queue_clear_finished(st()).await),

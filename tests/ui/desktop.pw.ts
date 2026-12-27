@@ -704,3 +704,153 @@ test("cancelled FLAC previews never apply settings and the keyboard cannot enque
   expect(stop).toBeTruthy();
   expect(stop).toBe(start);
 });
+
+test("smart video samples independently, skips poor estimates and queues only checked picks", async ({page}) => {
+  await stagePair(page);
+  const untouched = await page.evaluate(() => {
+    const s = window.__fe;
+    s.setState(st => ({staged: st.staged.map((f, i) => i ? {...f, info: {...f.info!, size: 36000}} : f)}));
+    return s.getState().settings!.video;
+  });
+  const smart = page.getByRole("button", {name:"逐文件推荐"});
+  await smart.click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText("试压 2 个文件").click();
+  await expect(dialog.getByLabel("A.mp4")).toBeChecked();
+  await expect(dialog.getByLabel("B.mp4")).not.toBeChecked();
+  await expect(dialog).toContainText("预计无法节省空间");
+  await dialog.getByText("应用到 1 个文件").click();
+  await expect(page.locator(".summary")).toContainText("1/2");
+  await expect(page.locator(".summary")).toContainText("HEVC / H.264");
+  await expect(page.locator(".inspector")).toContainText("通用输出编码");
+  await page.getByRole("button", {name:"恢复通用设置"}).click();
+  await expect(page.locator(".summary")).not.toContainText("1/2");
+  await smart.click();
+  await dialog.getByText("试压 2 个文件").click();
+  await dialog.getByText("应用到 1 个文件").click();
+  await page.locator(".start-bar button").click();
+  const [a,b] = await page.evaluate(() => JSON.parse(sessionStorage.getItem("batch")!));
+  expect(a.settings.video).toMatchObject({codec:"hevc", encoder:"libx265", level:50});
+  expect(b.settings.video).toEqual(untouched);
+  expect(await page.evaluate(() => window.__fe.getState().settings!.video)).toEqual(untouched);
+});
+
+test("cancelling per-file suggestions suppresses late results and stops the batch", async ({page}) => {
+  await stagePair(page);
+  await page.evaluate(async () => {
+    const url = performance.getEntriesByType("resource").map(r => r.name).find(u => new URL(u).pathname === "/src/lib/api.ts");
+    const {api} = await import(url!);
+    let finish: () => void;
+    api.trialRun = ({path}: {path:string}) => new Promise(resolve => {
+      sessionStorage.setItem("sampled", path);
+      finish = () => resolve({});
+    });
+    api.trialCancel = async () => { finish(); };
+  });
+  await page.getByRole("button", {name:"逐文件推荐"}).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText("试压 2 个文件").click();
+  await dialog.getByText("停止", {exact:true}).click();
+  await expect(dialog.getByText("试压 2 个文件")).toBeVisible();
+  await expect(dialog.locator(".result-row")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  expect(await page.evaluate(() => sessionStorage.getItem("sampled"))).toBe("/samples/A.mp4");
+});
+
+test("queue filter scopes retries and history can be searched independently", async ({ page }) => {
+  await stagePair(page);
+  await page.evaluate(() => window.__fe.setState(st => ({
+    jobs: {...st.jobs, another: {...st.jobs.j5, id:"another", name:"Another.mp4"}},
+    order: [...st.order, "another"],
+  })));
+  const filters = page.locator(".work .filters");
+  await filters.locator("select").selectOption("failed");
+  await expect(page.locator('.item[data-state="failed"]')).toHaveCount(2);
+  await filters.getByRole("searchbox").fill("another");
+  await filters.getByText("重试失败项 (1)").click();
+  expect(await page.evaluate(() => sessionStorage.getItem("retry-many"))).toBe('["another"]');
+  await filters.getByText("历史记录").click();
+  const history = page.getByRole("dialog");
+  await expect(history.locator("details")).toHaveCount(3);
+  await history.getByRole("searchbox").fill("fLac");
+  await expect(history.locator("details")).toHaveCount(1);
+  await history.locator("summary").click();
+  await expect(history.getByText("/samples/Workshop.wav", {exact:true})).toBeVisible();
+  await history.locator("select").selectOption("failed");
+  await expect(history).toContainText("没有符合条件");
+  await page.keyboard.press("Escape");
+  await expect(filters.getByRole("searchbox")).toHaveValue("another");
+  await page.locator('[data-issue="needsInput"]').click();
+  await expect(page.locator('.item[data-state="needsInput"]')).toBeFocused();
+  await expect(filters.getByRole("searchbox")).toHaveValue("");
+});
+
+test("audio A/B uses one clock, switches without seeking and closes its audio context", async ({page}) => {
+  await open(page);
+  await loadSample(page);
+  await captureAudioJobs(page);
+  await switchDropTarget(page, () => page.locator(".nav__item").nth(1).click());
+  await stagePcm(page);
+  await page.evaluate(() => {
+    const begin = AudioBufferSourceNode.prototype.start;
+    AudioBufferSourceNode.prototype.start = function (when = 0, offset = 0) {
+      sessionStorage.setItem("ab-start", (sessionStorage.getItem("ab-start") ?? "") + when + "_" + offset + "|");
+      begin.call(this, when, offset);
+    };
+    const close = AudioContext.prototype.close;
+    AudioContext.prototype.close = function () {
+      sessionStorage.setItem("ab-closed", "yes");
+      return close.call(this);
+    };
+  });
+  await page.locator(".start-bar button").click();
+  await page.getByRole("button", { name:"对比试听" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", {name:"播放"}).click();
+  const progress = () => dialog.getByRole("slider").evaluate(e => Number((e as HTMLInputElement).value));
+  await expect.poll(progress).toBeGreaterThan(0.1);
+  const before = await progress();
+  await dialog.getByRole("radio", {name:"B 输出音轨"}).click();
+  await expect.poll(progress).toBeGreaterThan(before);
+  const starts = await page.evaluate(() => sessionStorage.getItem("ab-start")!.split("|").filter(Boolean));
+  expect(starts).toHaveLength(2);
+  expect(starts[0]).toBe(starts[1]);
+  await dialog.getByRole("button", {name:"暂停"}).click();
+  await dialog.getByLabel("片段起点").fill("1:05");
+  await dialog.getByRole("button", {name:"载入片段"}).click();
+  await expect(dialog).toContainText("1:05.0");
+  expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem("compare")!))).toMatchObject({start:65});
+  await page.keyboard.press("Escape");
+  await expect.poll(() => page.evaluate(() => sessionStorage.getItem("ab-closed"))).toBe("yes");
+});
+
+test("manual update checks work when opted out, reject malformed replies and only open the trusted page", async ({page}) => {
+  let requests = 0;
+  await page.route("https://api.github.com/repos/MarkYang44/FrameEase/releases/latest", r => r.fulfill({
+    json: {tag_name: ++requests === 1 ? "v0.1.9" : requests === 2 ? "v9.0.0" : "v8/invalid", html_url: "https://example.com/",
+      assets:[{name:"FrameEase_9.0.0_aarch64.dmg", browser_download_url:"https://example.com/"}]},
+    headers: {"access-control-allow-origin":"*"},
+  }));
+  await open(page);
+  await language(page, "en");
+  await page.evaluate(async () => {
+    const url = performance.getEntriesByType("resource").map(r => r.name).find(u => new URL(u).pathname === "/src/lib/api.ts");
+    const {api} = await import(url!);
+    api.openRelease = async (...args: string[]) => sessionStorage.setItem("open-release", JSON.stringify(args));
+  });
+  await page.getByRole("checkbox", {name:"Check for updates daily"}).uncheck();
+  expect(await page.evaluate(() => window.__fe.getState().config?.autoUpdateCheck)).toBe(false);
+  const check = page.getByRole("button", {name:"Check now"});
+  await check.click();
+  await expect(page.getByText("FrameEase is up to date")).toBeVisible();
+  await check.click();
+  await expect(page.getByText("FrameEase v9.0.0 is available")).toBeVisible();
+  await page.getByRole("button", {name:"Download DMG"}).click();
+  expect(await page.evaluate(() => sessionStorage.getItem("open-release"))).toBe('["FrameEase_9.0.0_aarch64.dmg"]');
+  await page.getByRole("button", {name:"Download on GitHub"}).click();
+  expect(await page.evaluate(() => sessionStorage.getItem("open-release"))).toBe("[]");
+  await check.click();
+  await expect(page.getByText(/Couldn’t reach GitHub/)).toBeVisible();
+  await expect(page.getByRole("button", {name:"Download DMG"})).toHaveCount(0);
+  expect(requests).toBe(3);
+});

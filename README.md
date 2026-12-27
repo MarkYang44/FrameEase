@@ -12,11 +12,11 @@ Compress a batch, compare a short trial, trim a clip, or reorganize tracks. Fram
 ![macOS and Windows](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-555)
 [![MIT License](https://img.shields.io/badge/license-MIT-3457D5)](LICENSE)
 
-[Download v0.1.9](https://github.com/MarkYang44/FrameEase/releases/tag/v0.1.9) · [Quick start](#quick-start) · [Development](#development) · [Documentation](#documentation)
+[Download v0.2.0](https://github.com/MarkYang44/FrameEase/releases/tag/v0.2.0) · [Quick start](#quick-start) · [Development](#development) · [Documentation](#documentation)
 
 ## Overview
 
-FrameEase combines H.264, HEVC, AV1, and FFV1 workflows with a persistent batch queue. Choose lossy compression, verified lossless re-encoding, or stream copy explicitly; unsupported combinations are reported with suggested fixes.
+FrameEase combines H.264, HEVC, AV1, and FFV1 workflows with a persistent batch queue. Choose lossy compression, verified lossless re-encoding, or stream copy. FrameEase suggests fixes for incompatible settings.
 
 English and Simplified Chinese interfaces, light and dark themes, keyboard controls, and reduced-motion support are included. Video processing runs on your computer.
 
@@ -35,18 +35,21 @@ Browser previews with synthetic queue data, captured from the current interface.
 
 | Workflow | What it does |
 | --- | --- |
-| **Compress and convert** | H.264, HEVC, and AV1; quality presets, encoder-specific quality values, target bitrate or file size, and two-pass encoding where supported. |
+| **Compress and convert** | H.264, HEVC, and AV1; presets, encoder-specific quality values, target bitrate or file size, and two-pass encoding where supported. |
+| **Per-file suggestions** | Test three quality levels on the same scenes with each available codec in the selected CPU or GPU mode. Review estimated size and the weakest sample score, then apply only the checked rows. |
 | **Audio compression** | Drop files or folders into **Audio** or select a soundtrack from a video. Choose AAC (M4A), MP3 or Opus at 64–320 kbps for lossy stereo output. |
+| **Compare audio** | In a verified audio job, click the headphones. Switch between the source track and output at the same playback position. Load up to 12 seconds at a time in 48 kHz stereo. |
 | **Lossless audio** | Choose FLAC or Apple Lossless (M4A) for 16-bit or 24-bit integer audio, or WavPack for 32-bit and floating-point sources. FrameEase checks decoded samples, sample rate and channels before saving. Lossless export can increase file size and cannot restore lost detail. |
 | **FLAC levels** | Under **Audio → Lossless → FLAC**, choose Standard (5), **High (8, default)** or Max (12). All preserve the same samples. Higher levels generally take longer and may save a little more space. Each queued file keeps its level. |
 | **Smart audio** | Choose an output per track, compare three FLAC levels on the same samples and keep only verified files that meet your savings goal. |
-| **AI interpolation** | In lossy mode, select **RIFE AI interpolation** and choose 30 or 60 fps (default). Use single-pass encoding with progressive, limited-range 8-bit SDR YUV 4:2:0 footage. The worker uses RIFE v4.6, detects repeated frames and avoids blending across detected cuts. Preview fast motion for artifacts before queuing. |
+| **AI interpolation** | In lossy mode, select **RIFE AI interpolation** and choose 30 or 60 fps (default). Use single-pass encoding with progressive, limited-range 8-bit SDR YUV 4:2:0 footage. The worker uses RIFE v4.6, detects repeated frames and avoids blending across detected cuts. GPU concurrency adjusts to available memory and measured throughput. The queue reports newly generated frames per second. Preview fast motion for artifacts before queuing. |
 | **Lossless encoding** | Enable only encoder/pixel-format combinations that pass self-tests, then compare every decoded output frame with the source. FFV1 archival output uses MKV. |
 | **Stream copy** | Remux or select tracks without re-encoding. Copied tracks are checked by their data hashes. |
 | **Trial encode** | Pick a scene or sample three parts of the video. Compare frames and measured quality, estimate total size and encode time, or try three quality presets. |
 | **Video safeguards** | Set a minimum space saving for verified outputs or let eligible GPU jobs retry once on the CPU. Both options start off. |
 | **Trim and manage tracks** | Keyframe-based fast trimming or precise re-encoded trimming; merge audio/subtitles and extract individual tracks. |
 | **Batch queue** | Files, folders, drag and drop, optional recursive scanning, per-job settings, reordering, pause, cancel, retry, and restart recovery. |
+| **Find jobs** | Search by file, path or encoder and filter by status. Retry visible failures together. Select Cancelled to retry cancelled jobs. History shows up to 500 recent entries from the local results log, even after clearing completed jobs. |
 | **Inspect and reuse** | Detailed media information, copyable reports, built-in presets, and custom preset import/export. |
 
 Output files are written to temporary paths, verified, and committed without overwriting existing files. Interrupted jobs restart from the beginning. A failed job or an occupied results CSV does not stop the rest of the queue.
@@ -124,7 +127,9 @@ In **Trial encode**, use **Single** for a difficult scene or **Sampled** to spre
 
 ## Privacy
 
-Media is processed locally without automatic media uploads. Queue state, settings, previews, logs, and the results CSV are stored locally. Reports and logs can contain file paths and media metadata.
+FrameEase processes video and audio locally. By default the desktop app checks the [latest stable GitHub release](https://github.com/MarkYang44/FrameEase/releases/latest) daily. It sends no media, filenames or job details. Turn this off under **Settings → Software updates** or check manually. Downloads start only when you choose a package.
+
+Queue state, settings, previews, logs, and the results CSV are stored locally. Reports and logs can contain file paths and media metadata.
 
 ## Development
 

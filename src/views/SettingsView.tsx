@@ -4,6 +4,8 @@ import { api, pickPaths } from "../lib/api";
 import { codecLabel } from "../lib/format";
 import { t } from "../lib/i18n";
 import { useStore } from "../lib/store";
+import { Updates } from "./Updates";
+import { HistoryButton } from "./History";
 import type { EncoderCaps } from "../lib/types";
 import { Button, Dialog, Segmented, Spinner } from "../components/ui";
 
@@ -180,7 +182,7 @@ export function SettingsView() {
           <div className="block__title">{t("set.queue")}</div>
           <p className="small muted" style={{ margin: 0 }}>
             {t("queue.autoHint", { cpu: status?.cpuSlots ?? 1, threads: status?.threadsPerJob ?? "—", light: status?.lightSlots ?? 1 })}
-            {t("set.resourceHint")}
+            {" "}{t("set.resourceHint")}
           </p>
         </section>
 
@@ -194,6 +196,7 @@ export function SettingsView() {
             <Button disabled={!manifest} onClick={() => manifest && api.reveal(manifest.path).catch((e) => toast.error(String(e)))}>
               {t("set.openManifest")}
             </Button>
+            <HistoryButton />
           </div>
         </section>
 
@@ -229,6 +232,7 @@ export function SettingsView() {
           </section>
         )}
 
+        {app && config && <Updates app={app} />}
         <section className="block">
           <div className="block__title">{t("set.about")}</div>
           <dl className="kv selectable">

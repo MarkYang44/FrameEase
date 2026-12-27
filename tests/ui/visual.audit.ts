@@ -26,7 +26,7 @@ async function inspect(page: Page) {
     const nodes = (s: string) => [...document.querySelectorAll<HTMLElement>(s)].filter(e => e.offsetWidth);
     const label = (e: Element) => e.classList[0] || e.tagName;
     const groups = ".app,.main,.convert,.pane-switch,.work,.page,.inspector,.summary,.item,.block,.row,.dialog,.menu,.table,.kv,.seg,.checks,.toolbar,.queue-controls,.section__head,.audio-file,.audio-file__source,.dialog__actions,.item__main,.details,.nav,.banner,.drop,.flac-trial,.batch-progress";
-    for (const e of [document.documentElement, ...nodes(groups + ",button,.chip,.field,.item__actions")]) {
+    for (const e of [document.documentElement, ...nodes(groups + ",button,.chip,.field,.item__actions,.result-row,.result-list")]) {
       const dx = e.scrollWidth - e.clientWidth;
       if (dx > 1) issues.add(label(e) + " overflow " + dx + "px");
       if (e.matches("button,.chip,.app,.nav,.drop,.pane-switch") && e.scrollHeight > e.clientHeight + 1)
@@ -80,6 +80,10 @@ test("render and inspect FrameEase layouts", async ({context}, info) => {
   try {
     await Promise.all(sizes.map(async ([width, height]) => {
       const page = await context.newPage();
+      await page.route("https://api.github.com/repos/MarkYang44/FrameEase/releases/latest", r => r.fulfill({
+        json: {tag_name: "v9.0.0", assets:[{name:"FrameEase_9.0.0_aarch64.dmg"}]},
+        headers: {"access-control-allow-origin":"*"},
+      }));
       page.on("pageerror", error => errors.push(error.message));
       for (const [locale, theme] of modes) {
         const snap = (state: string) => capture(page, [width,locale,theme,state].join("-"));
@@ -91,6 +95,19 @@ test("render and inspect FrameEase layouts", async ({context}, info) => {
           c.locale = locale; c.theme = theme;
         }), [locale, theme] as const);
         await snap("queue");
+        await page.locator(".filters select").selectOption("active");
+        await page.evaluate(() => window.__fe.setState(({ jobs }) => ({
+          jobs: { ...jobs, j2: { ...jobs.j2, stats: { ...jobs.j2.stats, rife: { fps: 17.4, inferred: 252, depth: 3, gpu: true } } } },
+        })));
+        await page.locator('.item[data-state="encoding"] .stats').scrollIntoViewIfNeeded();
+        await snap("rife-live");
+        await page.locator(".filters select").selectOption("failed");
+        await snap("filtered");
+        await page.locator(".filters").getByRole("button", {name:/历史记录|History/}).click();
+        await page.locator(".dialog summary").first().click();
+        await snap("history");
+        await page.keyboard.press("Escape");
+        await page.locator(".dialog").waitFor({state:"hidden"});
         await page.locator('[data-issue="failed"]').press("Enter");
         await expect(page.locator('.item[data-state="failed"]')).toBeFocused();
         await snap("errors");
@@ -134,6 +151,14 @@ test("render and inspect FrameEase layouts", async ({context}, info) => {
           window.__fe.setState({ staged: [{path: media.path, info: media, loading: false, preview: null, error: null}] });
         }, media);
         await snap("staged");
+        await page.locator(".toolbar").getByRole("button", {name:/逐文件推荐|Per-file/}).click();
+        await page.locator(".dialog__actions .btn--primary").click();
+        await page.locator(".dialog .result-row").waitFor();
+        await snap("smart-video");
+        await page.locator(".dialog__actions .btn--primary").click();
+        await page.locator(".dialog").waitFor({state:"hidden"});
+        await snap("smart-picked");
+        await page.getByRole("button", {name:/恢复通用设置|Use defaults/}).click();
         await page.evaluate(() => window.__fe.setState(s => ({ status: { ...s.status!, paused: true } })));
         await snap("paused");
         await page.evaluate(() => window.__fe.setState(s => ({ status: { ...s.status!, paused: false } })));
@@ -221,6 +246,11 @@ test("render and inspect FrameEase layouts", async ({context}, info) => {
             }
             await snap("audio-queue");
             await closeNotification(page);
+            await page.getByRole("button", {name:/对比试听|Compare audio/}).first().click();
+            await page.locator(".dialog .seg button").last().click();
+            await snap("audio-compare");
+            await page.keyboard.press("Escape");
+            await page.locator(".dialog").waitFor({state:"hidden"});
             await stagePcm(page);
             await page.locator(".work").evaluate(e => e.scrollTop = 0);
             if (split) await output.click();
@@ -291,6 +321,8 @@ test("render and inspect FrameEase layouts", async ({context}, info) => {
             await snap("extract");
           }
           if (view === "settings") {
+            await page.getByRole("button", {name:/^(检查更新|Check now)$/}).click();
+            await page.getByText(/v9\.0\.0/).waitFor();
             await page.locator(".page").evaluate(e => e.scrollTop = e.scrollHeight);
             await snap("appearance");
           }

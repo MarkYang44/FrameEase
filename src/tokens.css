@@ -321,7 +321,10 @@
   .toolbar { gap: var(--space-6); }
   .toolbar .btn { padding-inline: var(--space-10); font-size: var(--fs-sm); }
   .toolbar .btn:nth-child(-n+2) { flex: 1 1 auto; }
-  .toolbar .check { flex-basis: 55%; }
+  .toolbar .toolbar-options { flex-basis: 100%; }
+  .toolbar .check { flex: 1 1 auto; }
+  .toolbar .trial-actions { flex-basis: 100%; justify-content: space-between; }
+  .toolbar .trial-actions .btn { flex: 1 1 auto; padding-inline: var(--space-4); }
   .item__main { grid-template-columns: var(--row-marker) var(--grid-main); gap: var(--space-6); }
   .item__actions { grid-column: 2; justify-content: flex-end; flex-wrap: wrap; }
   .item__actions .chip { margin-right: auto; }

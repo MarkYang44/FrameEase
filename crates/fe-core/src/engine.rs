@@ -257,28 +257,37 @@ impl Engine {
     }
 
     pub fn retry(&self, id: &str) -> bool {
-        let ok = self
-            .inner
-            .update(id, true, |j| {
-                if matches!(j.state, JobState::Failed | JobState::Cancelled) && j.transition(JobState::Waiting).is_ok() {
-                    j.error = None;
-                    j.issues.clear();
-                    j.verify = None;
-                    j.progress = 0.0;
-                    j.stats = LiveStats::default();
-                    j.output = None;
-                    j.output_size = None;
-                    j.interrupted = false;
-                    j.finished_at = None;
-                }
-            })
-            .map(|j| j.state == JobState::Waiting)
-            .unwrap_or(false);
-        if ok {
-            self.inner.preplan(id.to_string());
-            self.inner.changed();
+        self.retry_many(&[id.to_string()]) == 1
+    }
+
+    /// Recheck eligibility once under the queue lock. Stale and duplicate IDs
+    /// cannot restart a running job or an already verified export.
+    pub fn retry_many(&self, ids: &[JobId]) -> usize {
+        let ids: HashSet<_> = ids.iter().collect();
+        let mut retried = Vec::new();
+        {
+            let mut st = self.inner.lock();
+            for j in &mut st.jobs {
+                if !ids.contains(&j.id) || !matches!(j.state, JobState::Failed | JobState::Cancelled)
+                    || j.transition(JobState::Waiting).is_err() { continue; }
+                j.error = None;
+                j.issues.clear();
+                j.verify = None;
+                j.progress = 0.0;
+                j.stats = LiveStats::default();
+                j.output = None;
+                j.output_size = None;
+                j.interrupted = false;
+                j.finished_at = None;
+                retried.push(j.clone());
+            }
         }
-        ok
+        for job in &retried {
+            self.inner.sink.job(job);
+            self.inner.preplan(job.id.clone());
+        }
+        if !retried.is_empty() { self.inner.changed(); }
+        retried.len()
     }
 
     /// Remove jobs from the queue. Running ones are cancelled first.
@@ -1240,6 +1249,7 @@ impl Inner {
         self.progress(id, p.end, |j| {
             j.progress = overall.max(j.progress);
             j.stats.fps = p.fps;
+            j.stats.rife = p.rife;
             j.stats.speed = p.speed;
             j.stats.out_time = p.out_time_us.map(|u| u as f64 / 1e6);
             j.stats.size_bytes = p.total_size;

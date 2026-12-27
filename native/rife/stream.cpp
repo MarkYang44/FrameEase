@@ -9,6 +9,7 @@
 #include <deque>
 #include <cstring>
 #include <algorithm>
+#include <chrono>
 #ifdef _WIN32
 #include <io.h>
 #include <fcntl.h>
@@ -17,6 +18,54 @@
 static bool write_frame(const ncnn::Mat& frame, size_t bytes) {
     return fwrite(frame.data, 1, bytes, stdout) == bytes;
 }
+
+// Measure frames *generated*, not the decoder clock or repeated input frames.
+// Probe one more slot only when the consumer keeps up. Back off on pressure
+// or when the probe doesn't buy throughput, then let the pipeline settle.
+struct Load {
+    using Clock = std::chrono::steady_clock;
+    const int gpu;
+    const size_t bytes;
+    size_t depth;
+    long long inferred = 0, last = 0;
+    Clock::time_point start = Clock::now(), since = start;
+    double blocked = 0, baseline = 0;
+    int cooldown = 0;
+
+    size_t limit() const {
+        if (gpu < 0 || bytes > 3 * 1920 * 1080) return 1;
+        const auto mb = ncnn::get_gpu_device(gpu)->get_heap_budget();
+        if (!mb) return 2;
+        const auto slot = 128 + bytes / 12000;
+        return std::clamp<size_t>(mb / slot, 1, 4);
+    }
+
+    Load(int gpu, size_t bytes) : gpu(gpu), bytes(bytes), depth(std::min<size_t>(3, limit())) {}
+
+    void sample(bool final = false) {
+        auto now = Clock::now();
+        double seconds = std::chrono::duration<double>(now - (final ? start : since)).count();
+        if (!final && seconds < 1) return;
+        auto count = inferred - (final ? 0 : last);
+        double fps = seconds > 0 ? count / seconds : 0;
+        if (!final && gpu >= 0) {
+            const auto cap = limit();
+            if (depth > cap || blocked > seconds * 0.25 || (baseline && count && fps < baseline * 1.03)) {
+                depth = std::min(cap, std::max<size_t>(1, depth - 1));
+                cooldown = 8;
+                baseline = 0;
+            } else if (count >= 3) {
+                baseline = 0;
+                if (cooldown) --cooldown;
+                else if (depth < cap) { ++depth; baseline = fps; }
+            } else baseline = 0;
+        }
+        fprintf(stderr, "FE_RIFE %lld %.4f %zu %d\n", inferred, fps, depth, gpu >= 0);
+        since = now;
+        last = inferred;
+        blocked = 0;
+    }
+};
 
 // Ignore low-level compression noise, but preserve small moving regions.
 static int change(const ncnn::Mat& a, const ncnn::Mat& b, size_t bytes) {
@@ -61,14 +110,25 @@ int main(int argc, char** argv) {
     if (fread(prev.data, 1, bytes, stdin) != bytes) return 4;
     // Keep a bounded number of GPU submissions in flight. Mat references keep both source
     // frames alive until inference completes. Only the main thread writes.
-    std::deque<std::future<ncnn::Mat>> queue;
+    struct Frame { ncnn::Mat original; std::future<ncnn::Mat> generated; };
+    std::deque<Frame> queue;
+    size_t pending = 0;
+    Load load(gpu, bytes);
     auto drain = [&]() {
-        auto frame = queue.front().get();
+        auto& front = queue.front();
+        const bool generated = front.generated.valid();
+        auto frame = generated ? front.generated.get() : front.original;
         queue.pop_front();
-        return !frame.empty() && write_frame(frame, bytes);
+        auto before = Load::Clock::now();
+        if (frame.empty() || !write_frame(frame, bytes)) return false;
+        load.blocked += std::chrono::duration<double>(Load::Clock::now() - before).count();
+        load.inferred += generated;
+        pending -= generated;
+        load.sample();
+        return true;
     };
     int gap = 1;
-    long long frames = 0, inferred = 0;
+    long long frames = 0;
     for (;;) {
         size_t got = fread(next.data, 1, bytes, stdin);
         if (got != bytes) {
@@ -79,17 +139,22 @@ int main(int argc, char** argv) {
         if (!kind && gap < 16) { ++gap; continue; }
         for (int i=0; i<gap; ++i) {
             bool interpolate = i && kind == 1 && gap < 16;
-            const size_t depth = gpu < 0 || bytes > 3 * 1920 * 1080 ? 1 : 4;
-            if (queue.size() == depth && !drain()) return 6;
+            // A copied frame consumes no inference slot. Keep the output ordered
+            // without starving the GPU between two runs of interpolated frames.
+            while (pending >= load.depth || queue.size() >= 2 * load.depth) if (!drain()) return 6;
             if (interpolate) {
-                queue.emplace_back(std::async(depth == 1 ? std::launch::deferred : std::launch::async, [=, &model]() {
+                ++pending;
+                auto policy = load.depth == 1 ? std::launch::deferred : std::launch::async;
+                queue.push_back({{}, std::async(policy, [=, &model]() {
                     ncnn::Mat result(w,h,size_t(3),3);
                     if (model.process(prev, next, float(i)/gap, result)) return ncnn::Mat();
                     return result;
-                }));
-                ++inferred;
+                })});
+            } else if (queue.empty()) {
+                if (!write_frame(prev, bytes)) return 6;
+                load.sample();
             } else {
-                queue.emplace_back(std::async(std::launch::deferred, [prev]() { return prev; }));
+                queue.push_back({prev, {}});
             }
         }
         frames += gap;
@@ -99,6 +164,7 @@ int main(int argc, char** argv) {
     }
     while (!queue.empty()) if (!drain()) return 6;
     for (int i=0; i<gap; ++i) if (!write_frame(prev, bytes)) return 6;
-    fprintf(stderr, "RIFE v4.6: gpu=%d, frames=%lld, inferred=%lld\n",gpu,frames+gap,inferred);
+    load.sample(true);
+    fprintf(stderr, "RIFE v4.6: gpu=%d, frames=%lld, inferred=%lld\n",gpu,frames+gap,load.inferred);
     return fflush(stdout) ? 6 : 0;
 }

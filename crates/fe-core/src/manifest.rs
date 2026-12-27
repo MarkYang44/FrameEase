@@ -39,6 +39,75 @@ pub struct ManifestStatus {
     pub last_error: Option<String>,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryRow {
+    pub time: String,
+    pub status: &'static str,
+    pub source: String,
+    pub output: String,
+    pub encoder: String,
+    pub params: String,
+    pub output_size: Option<u64>,
+    pub elapsed: Option<f64>,
+    pub error: String,
+}
+
+/// Read only the end of the existing manifest, newest first. Working backwards
+/// keeps quoted newlines intact even if the first record starts before the slice.
+pub fn history(path: &Path) -> std::io::Result<Vec<HistoryRow>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = match std::fs::File::open(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        r => r?,
+    };
+    let len = file.metadata()?.len();
+    let start = len.saturating_sub(2 * 1024 * 1024);
+    file.seek(SeekFrom::Start(start))?;
+    let mut data = Vec::new();
+    file.take(len - start).read_to_end(&mut data)?;
+    // The writer terminates every record with CRLF. Ignore an in-flight
+    // append, including a trailing half-written quoted field.
+    let Some(eol) = data.iter().rposition(|&b| b == b'\n') else { return Ok(vec![]); };
+    let text = String::from_utf8_lossy(&data[..eol]);
+    let mut quoted = false;
+    let mut end = text.len();
+    let mut rows = Vec::new();
+    for (i, ch) in text.char_indices().rev() {
+        if ch == '"' { quoted = !quoted; }
+        if ch != '\n' || quoted { continue; }
+        let line = text[i + 1..end].trim_end_matches('\r');
+        end = i;
+        if let Some(row) = parse_row(line) {
+            rows.push(row);
+            if rows.len() == 500 { break; }
+        }
+    }
+    Ok(rows)
+}
+
+fn parse_row(line: &str) -> Option<HistoryRow> {
+    let mut quoted = false;
+    let fields: Vec<_> = line.split(|c| {
+        if c == '"' { quoted = !quoted; }
+        c == ',' && !quoted
+    }).take(HEADER.len() + 1).collect();
+    if fields.len() != HEADER.len() { return None; }
+    let get = |i: usize| {
+        let v = fields[i];
+        v.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(v).replace("\"\"", "\"")
+    };
+    let status = match get(1).as_str() {
+        "完成" => "done", "失败" | "校验失败" => "failed", "已取消" => "cancelled",
+        s if s.starts_with("已跳过") => "skipped",
+        _ => return None,
+    };
+    Some(HistoryRow {
+        time: get(0), status, source: get(2), output: get(3), encoder: get(5), params: get(6),
+        output_size: get(8).parse().ok(), elapsed: get(10).parse().ok(), error: get(12),
+    })
+}
+
 pub struct Manifest {
     path: PathBuf,
     inner: Mutex<Pending>,
@@ -183,6 +252,26 @@ mod tests {
         let rows = data_lines(m.path());
         assert_eq!(rows.len(), 2);
         assert!(rows[0].contains("/v/一.mp4") && rows[1].contains("/v/二.mp4"));
+    }
+
+    #[test]
+    fn history_reads_recent_complete_records_and_handles_embedded_quotes_and_lines() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("history.csv");
+        assert!(history(&path).unwrap().is_empty());
+        let m = Manifest::new(&path);
+        let mut sample = row("/v/first.mp4");
+        for _ in 0..502 { m.record(&sample); }
+        sample.status = "已跳过（未达到节省比例）".into();
+        sample.source = "a, \"b\"\n中文.mp4".into();
+        sample.error = "line 1\r\nline 2".into();
+        m.record(&sample);
+        std::fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(b"partial,\"record").unwrap();
+        let rows = history(&path).unwrap();
+        assert_eq!(rows.len(), 500);
+        assert_eq!(rows[0].source, sample.source);
+        assert_eq!(rows[0].status, "skipped");
+        assert_eq!(rows[1].output_size, Some(400));
     }
 
     #[test]

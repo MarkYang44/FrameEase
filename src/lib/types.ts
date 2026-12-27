@@ -146,6 +146,7 @@ export interface JobError extends Notice {
 }
 
 export interface LiveStats {
+  rife?: { inferred: number; fps: number; depth: number; gpu: boolean };
   fps: number | null;
   speed: number | null;
   outTime: number | null;
@@ -248,6 +249,18 @@ export interface ManifestStatus {
   path: string;
   pending: number;
   lastError: string | null;
+}
+
+export interface HistoryRow {
+  time: string;
+  status: "done" | "failed" | "cancelled" | "skipped";
+  source: string;
+  output: string;
+  encoder: string;
+  params: string;
+  outputSize: number | null;
+  elapsed: number | null;
+  error: string;
 }
 
 export interface EncoderCaps {
@@ -429,14 +442,14 @@ export interface EncoderChoice {
   gpuCodecs: string[];
 }
 
-export type TrialMode = "single" | "multi" | "recommend";
+export type TrialMode = "single" | "multi" | "recommend" | "smart";
 
 export interface TrialRecommendation {
   level: number;
   metric: "VMAF" | "SSIM";
   threshold: number;
   qualityMet: boolean;
-  candidates: { level: number; quality: string; estFullBytes: number; estEncodeSecs: number; score: number }[];
+  candidates: { encoder: string; level: number; quality: string; estFullBytes: number; estEncodeSecs: number; score: number }[];
 }
 
 export interface TrialSample {
@@ -489,6 +502,7 @@ export interface AudioPrefs {
 }
 
 export interface AppConfig {
+  autoUpdateCheck?: boolean;
   skipDuplicates?: boolean;
   audioExport?: AudioPrefs;
   ffmpegDir: string | null;

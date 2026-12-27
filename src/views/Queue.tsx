@@ -1,6 +1,9 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { ChevronDown, FileText, FolderSearch, MoreHorizontal, Play, RotateCcw, Square, X } from "lucide-react";
+import { ChevronDown, FileText, FolderSearch, Headphones, MoreHorizontal, Play, RotateCcw, Square, X } from "lucide-react";
+import { flushSync } from "react-dom";
+import { Filters, HistoryButton, matches, noFilter } from "./History";
+import { AudioCompare } from "./AudioCompare";
 import { batchStats, comparable, isAudioJob } from "../lib/batch";
 import { audioFormats } from "../lib/audio";
 import { qualityText } from "../lib/video";
@@ -60,12 +63,15 @@ function targetChips(j: Job) {
   return chips;
 }
 
-const JobRow = memo(function JobRow({ job, index, total }: { job: Job; index: number; total: number }) {
+const JobRow = memo(function JobRow({ job, index, total, filtered }: { job: Job; index: number; total: number; filtered: boolean }) {
   useLocale();
   const [open, setOpen] = useState(false);
+  const [listen, setListen] = useState(false);
+  const rife = job.stats.rife;
   const [log, setLog] = useState<string | null>(null);
   useEffect(() => setLog(null), [job.attempts]);
   const active = isActive(job.state);
+  const canMove = !filtered && job.state === "waiting";
   const run = async (fn: () => Promise<unknown>) => {
     try {
       await fn();
@@ -104,6 +110,11 @@ const JobRow = memo(function JobRow({ job, index, total }: { job: Job; index: nu
           {job.state === "done" && out && (
             <>
               <Chip tone="ok">✓ {t("job.verified")}</Chip>
+              {isAudioJob(job) && job.verify?.ok && (
+                <IconButton label={t("listen.title")} onClick={e => { e.currentTarget.focus(); setListen(true); }}>
+                  <Headphones size={15} />
+                </IconButton>
+              )}
               <IconButton label={t("job.open")} onClick={() => run(() => api.openPath(out))}>
                 <Play size={15} />
               </IconButton>
@@ -133,10 +144,10 @@ const JobRow = memo(function JobRow({ job, index, total }: { job: Job; index: nu
               </button>
             )}
             items={[
-              { label: t("job.moveTop"), onSelect: () => move(0), disabled: job.state !== "waiting" || index === 0 },
-              { label: t("job.moveUp"), onSelect: () => move(index - 1), disabled: job.state !== "waiting" || index === 0 },
-              { label: t("job.moveDown"), onSelect: () => move(index + 1), disabled: job.state !== "waiting" || index === total - 1 },
-              { label: t("job.moveBottom"), onSelect: () => move(total - 1), disabled: job.state !== "waiting" || index === total - 1 },
+              { label: t("job.moveTop"), onSelect: () => move(0), disabled: !canMove || index === 0 },
+              { label: t("job.moveUp"), onSelect: () => move(index - 1), disabled: !canMove || index === 0 },
+              { label: t("job.moveDown"), onSelect: () => move(index + 1), disabled: !canMove || index === total - 1 },
+              { label: t("job.moveBottom"), onSelect: () => move(total - 1), disabled: !canMove || index === total - 1 },
               { separator: true, label: "" },
               { label: t("job.log"), onSelect: () => {
                   setOpen(true);
@@ -148,6 +159,7 @@ const JobRow = memo(function JobRow({ job, index, total }: { job: Job; index: nu
         </div>
       </div>
 
+      {listen && <AudioCompare job={job} close={() => setListen(false)} />}
       {showTimeline && (
         <>
           <div className="timeline" aria-hidden>
@@ -170,7 +182,8 @@ const JobRow = memo(function JobRow({ job, index, total }: { job: Job; index: nu
             )}
             {job.stats.pass && <span>{t("job.pass", { p: job.stats.pass })}</span>}
             {job.stats.speed !== null && job.state === "encoding" && <span>{t("job.speed", { x: job.stats.speed.toFixed(2) })}</span>}
-            {!isAudioJob(job) && job.stats.fps !== null && job.state === "encoding" && <span>{Math.round(job.stats.fps)} fps</span>}
+            {rife && job.state === "encoding" && <span>{t("rife.live", { fps: rife.fps.toFixed(1), device: rife.gpu ? "GPU" : "CPU", depth: rife.depth })}</span>}
+            {!rife && !isAudioJob(job) && job.stats.fps !== null && job.state === "encoding" && <span>{Math.round(job.stats.fps)} fps</span>}
             {job.stats.etaSecs !== null && <span>{t("job.eta", { t: humanDuration(job.stats.etaSecs) })}</span>}
             {job.state === "verifying" && <span>{t("job.verifying")}</span>}
           </div>
@@ -191,6 +204,7 @@ const JobRow = memo(function JobRow({ job, index, total }: { job: Job; index: nu
             })()
           ) : null}
           <span>{t("job.elapsed", { t: humanDuration(job.elapsedMs / 1000) })}</span>
+          {rife && <span>{t("rife.mean", { fps: rife.fps.toFixed(1), n: rife.inferred })}</span>}
           {out && (
             <span className="muted" title={out}>
               {middleTruncate(fileName(out), 40)}
@@ -327,7 +341,21 @@ export function QueueSection({ audio }: { audio: boolean }) {
   const counts = queueCounts(jobs);
   const { running, waiting } = counts;
   const list = useRef<HTMLDivElement>(null);
+  const [filter, setFilter] = useState(noFilter);
+  const [retrying, setRetrying] = useState(false);
+  const filtered = !!(filter.state || filter.text);
+  const visible = filtered ? jobs.filter(j => matches(filter, j.state, j.name, j.spec.kind === "mux" ? j.spec.main : j.spec.input,
+    j.output ?? j.plannedOutput, j.plan?.encoder, j.plan?.audio, j.plan?.video)) : jobs;
+  const cancelled = filter.state === "cancelled";
+  const retry = visible.filter(j => j.state === (cancelled ? "cancelled" : "failed")).map(j => j.id);
+  async function retryVisible() {
+    setRetrying(true);
+    try { toast.success(t("filter.retried", { n: await api.retryMany(retry) })); }
+    catch (e) { toast.error(String(e)); }
+    finally { setRetrying(false); }
+  }
   function jump(state: "needsInput" | "failed") {
+    if (filtered) flushSync(() => setFilter(noFilter));
     const row = list.current?.querySelector<HTMLElement>(`.item[data-state="${state}"]`);
     row?.focus({ preventScroll: true });
     row?.scrollIntoView({ block: "center" });
@@ -335,8 +363,8 @@ export function QueueSection({ audio }: { audio: boolean }) {
   const status = useStore((st) => st.status);
   const { fraction, finished, eta, saved } = batchStats(jobs, !!status?.paused || !!status?.blocked);
   const manifest = useStore((st) => st.manifest);
-  const done = jobs.filter(j => j.state === "done" || j.state === "skipped").map(j => j.id);
-  const clearLabel = t(jobs.some(j => j.state === "skipped") ? "queue.clearFinished" : "queue.clearDone");
+  const done = visible.filter(j => j.state === "done" || j.state === "skipped").map(j => j.id);
+  const clearLabel = t(visible.some(j => j.state === "skipped") ? "queue.clearFinished" : "queue.clearDone");
   const conc = status?.concurrency;
   const concurrency = conc?.kind === "fixed" ? conc.n : t("queue.concurrencyAuto");
   const setConc = (n: number | null) => api.setConcurrency(n === null ? { kind: "auto" } : { kind: "fixed", n }).catch((e) => toast.error(String(e)));
@@ -426,12 +454,25 @@ export function QueueSection({ audio }: { audio: boolean }) {
         </div>
       )}
 
+      {jobs.length > 0 && (
+        <Filters value={filter} change={setFilter}>
+          {retry.length > 0 && <Button disabled={retrying} onClick={retryVisible}>
+            <RotateCcw size={14} /> {t(cancelled ? "filter.resume" : "filter.retry", { n: retry.length })}
+          </Button>}
+          <HistoryButton />
+        </Filters>
+      )}
       {jobs.length === 0 ? (
         <p className="muted small">{t(audio ? "ac.empty" : "queue.empty")}</p>
+      ) : !visible.length ? (
+        <div className="row row--wrap">
+          <span className="muted small" role="status">{t("filter.none")}</span>
+          <Button variant="ghost" onClick={() => setFilter(noFilter)}>{t("filter.clear")}</Button>
+        </div>
       ) : (
         <div className="list" ref={list}>
-          {jobs.map((j, i) => (
-            <JobRow key={j.id} job={j} index={i} total={jobs.length} />
+          {visible.map((j, i) => (
+            <JobRow key={j.id} job={j} index={i} total={jobs.length} filtered={filtered} />
           ))}
         </div>
       )}

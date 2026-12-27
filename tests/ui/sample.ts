@@ -39,6 +39,19 @@ export async function loadSample(page: Page) {
     const { api } = await import(url!);
     api.probeFiles = async (paths: string[]) => paths.map((path) => ({ path, info: { ...media, path }, error: null }));
     api.keyframes = async () => [0, 10, 20];
+    api.history = async () => ["Studio 01.mov", "Workshop.wav", "Vlog 02.mp4"].map((name,i) => ({
+      source: "/samples/" + name, time: "2026-01-10 09:0" + (5 - i), encoder: i === 1 ? "flac" : "libx265",
+      status: i === 2 ? "failed" : "done", error: i === 2 ? "Invalid input" : "", elapsed: 12, params: i === 1 ? "Level 8" : "CRF 25",
+      output: i === 2 ? "" : i ? "/samples/out/Workshop.flac" : "/samples/out/Studio 01.mp4", outputSize: i === 2 ? null : 8154210,
+    }));
+    api.retryMany = async (ids: string[]) => {
+      sessionStorage.setItem("retry-many", JSON.stringify(ids));
+      return ids.length;
+    };
+    api.audioCompare = async (id: string, start: number) => {
+      sessionStorage.setItem("compare", JSON.stringify({ id, start }));
+      return new ArrayBuffer(48000 * 12 * 16);
+    };
     // Generated colour bars make a missing image or a broken wipe visible.
     const canvas = document.createElement("canvas");
     canvas.width = 640;
@@ -69,11 +82,11 @@ export async function loadSample(page: Page) {
         ...samples[0], samples, segmentSecs: duration, encodeSecs: 1.23 * total, speed: 2.71,
         bytes: Math.round(estimate * duration / 30), sourceSegmentBytes: 41_152, estFullBytes: estimate, estEncodeSecs: 11.1,
         sizeFromBitrate: video.rate.kind === "bitrate" || video.rate.kind === "targetSize",
-        summary: {lossless: false}, warnings: [], vmaf: 95,
-        recommendation: mode === "recommend" ? {
+        summary: {lossless: false, video: "hevc", encoder: "libx265"}, warnings: [], vmaf: 95,
+        recommendation: mode === "recommend" || mode === "smart" ? {
           level: 50, metric: "VMAF", threshold: 93, qualityMet: true,
           candidates: [25, 50, 75].map((level,i) => ({
-            level, quality: gpu ? "q:" + Math.round(best - level * 0.3) : "crf:" + (19.5+i*3.5),
+            level, encoder: "libx265", quality: gpu && mode !== "smart" ? "q:" + Math.round(best - level * 0.3) : "crf:" + (19.5+i*3.5),
             estFullBytes: 121_000 - 40_000*i, estEncodeSecs: 12.1-i, score: [96.411,94,89.7][i],
           })),
         } : null,

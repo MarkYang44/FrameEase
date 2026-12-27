@@ -79,6 +79,7 @@ async fn wait_exit(child: &mut tokio::process::Child) -> std::io::Result<ExitSta
 /// One `-progress` block from FFmpeg.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Progress {
+    pub rife: Option<crate::rife::Stats>,
     pub frame: Option<u64>,
     pub fps: Option<f64>,
     pub out_time_us: Option<i64>,
@@ -258,8 +259,12 @@ pub async fn run_pass(
         let _ = writeln!(f, "\n$ {}", display_command(opts.program, opts.args));
     }
     let mut cmd = command(opts.program);
+    let mut telemetry = None;
+    let mut worker_log = None;
     let upstream = if let Some(input) = rife {
-        let (decoder, worker, frames) = input.start(opts.program, log.as_ref())?;
+        let (decoder, mut worker, frames) = input.start(opts.program, log.as_ref())?;
+        telemetry = worker.stderr.take().map(BufReader::new);
+        worker_log = log.as_ref().and_then(|f| f.try_clone().ok());
         cmd.stdin(frames);
         Some((decoder, worker))
     } else { None };
@@ -302,12 +307,14 @@ pub async fn run_pass(
 
     enum Ev {
         Cancel,
+        Worker(std::io::Result<usize>),
         Line(std::io::Result<usize>),
         Exit(std::io::Result<ExitStatus>),
         Tick,
     }
     let mut out = BufReader::new(stdout);
     let mut parser = ProgressParser::default();
+    let mut worker_line = Vec::new();
     let mut buf = Vec::new();
     let mut stdout_open = true;
     let mut stall = StallTracker::new(opts.stall_limit.unwrap_or(STALL_LIMIT), std::time::Instant::now());
@@ -315,6 +322,8 @@ pub async fn run_pass(
         let ev = tokio::select! {
             biased;
             _ = cancel.cancelled() => Ev::Cancel,
+            r = async { telemetry.as_mut().unwrap().read_until(b'\n', &mut worker_line).await },
+                if telemetry.is_some() => Ev::Worker(r),
             r = out.read_until(b'\n', &mut buf), if stdout_open => Ev::Line(r),
             st = child.wait(), if !stdout_open => Ev::Exit(st),
             _ = tokio::time::sleep(Duration::from_millis(500)) => Ev::Tick,
@@ -325,6 +334,16 @@ pub async fn run_pass(
                 let _ = child.wait().await;
                 let _ = err_task.await;
                 return Ok(Outcome::Cancelled);
+            }
+            Ev::Worker(Ok(0) | Err(_)) => telemetry = None,
+            Ev::Worker(Ok(_)) => {
+                if let Some(stats) = crate::rife::Stats::parse(&String::from_utf8_lossy(&worker_line)) {
+                    parser.cur.rife = Some(stats);
+                    on_progress(&parser.cur);
+                } else if let Some(f) = worker_log.as_mut() {
+                    let _ = f.write_all(&worker_line);
+                }
+                worker_line.clear();
             }
             Ev::Line(Ok(0)) | Ev::Line(Err(_)) => stdout_open = false,
             Ev::Line(Ok(_)) => {

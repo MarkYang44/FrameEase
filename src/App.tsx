@@ -10,6 +10,7 @@ import { useShallow } from "zustand/react/shallow";
 import { queueCounts, selectOrdered, type View, useStore } from "./lib/store";
 import { AudioView, pickAudio, isAudioFile } from "./views/AudioView";
 import { ConvertView } from "./views/ConvertView";
+import { useUpdateCheck } from "./views/Updates";
 import { CloseDialog, SettingsView, SetupView } from "./views/SettingsView";
 import { InfoView, MuxView, TrimView } from "./views/Tools";
 
@@ -62,6 +63,7 @@ function Nav() {
 
 export default function App() {
   useLocale();
+  useUpdateCheck();
   const init = useStore((st) => st.init);
   const view = useStore((st) => st.view);
   const dropActive = useStore((st) => st.dropActive);

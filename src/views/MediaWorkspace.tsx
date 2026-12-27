@@ -6,6 +6,7 @@ import { t } from "../lib/i18n";
 import { useStore } from "../lib/store";
 import { Button, Check } from "../components/ui";
 import { QueueSection } from "./Queue";
+import { HistoryButton } from "./History";
 
 type Props = {
   kind: "audio" | "convert";
@@ -64,13 +65,14 @@ export function MediaWorkspace({ kind, count, busy, pickFiles, addPaths, toolbar
               <p className="drop__hint">{t(busy ? "ac.busy" : audio ? "ac.dropHint" : "add.dropHint")}</p>
               <div className="row row--wrap" style={{ justifyContent: "center" }}>{controls}</div>
               <div className="row row--wrap import-options">{options}</div>
+              <HistoryButton />
             </div>
           </div>
         ) : (
           <>
             <div className="toolbar">
               {controls}
-              {options}
+              <div className="row row--wrap toolbar-options">{options}</div>
               <span className="toolbar__grow" />
               {busy && <span className="small muted" role="status">{t("ac.busy")}</span>}
               {toolbar}

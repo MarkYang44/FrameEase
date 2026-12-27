@@ -13,6 +13,28 @@ const ready = (path: string): Staged => ({
   path, info: {} as Staged["info"], loading: false, error: null, preview: null,
 });
 
+it("previews and queues only the chosen per-file encoder without changing the defaults", async () => {
+  const a = { ...ready("a.mp4"), folder: "vacation" };
+  const b = ready("b.mp4");
+  const defaults = { ...settings, video: { codec: "h264", level: 25, rate: { kind: "level" } },
+    output: { dir: "custom", preserveFolders: true } } as JobSettings;
+  useStore.setState({ settings: defaults, staged: [a, b], init: {kind:"ready"} });
+  const preview = vi.spyOn(api, "planPreview").mockResolvedValue([]);
+  vi.spyOn(api, "describeSettings").mockRejectedValue("mock");
+  const enqueue = vi.spyOn(api, "enqueue").mockResolvedValue(["job-a", "job-b"]);
+  useStore.getState().setPicks(new Map([[a.info!, {codec:"hevc", encoder:"libx265", level:75, quality:"crf:30", bytes:1400}]]));
+  await vi.waitFor(() => expect(preview).toHaveBeenCalled());
+  await useStore.getState().startStaged();
+  const first = { video: {codec:"hevc", encoder:"libx265", level:75}, output:{relativeDir:"vacation"} };
+  expect(preview.mock.calls[0][0]).toMatchObject([{settings:first}, {settings:defaults}]);
+  expect(enqueue.mock.calls[0][0]).toMatchObject([{settings:first}, {settings:defaults}]);
+  expect(defaults.video.codec).toBe("h264");
+  expect(defaults.video.level).toBe(25);
+  useStore.setState({staged:[ready("a.mp4")]});
+  useStore.getState().setPicks(new Map([[a.info!, {codec:"hevc", encoder:"libx265", level:75, quality:"crf:30", bytes:1400}]]));
+  expect(useStore.getState().staged[0].pick).toBeUndefined();
+});
+
 it("removes only acknowledged inputs, even when a probe finishes during enqueue", async () => {
   const a = ready("a.mp4");
   const b = ready("b.mp4");

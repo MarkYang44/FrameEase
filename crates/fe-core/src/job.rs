@@ -120,6 +120,8 @@ pub struct JobError {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveStats {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rife: Option<crate::rife::Stats>,
     pub fps: Option<f64>,
     pub speed: Option<f64>,
     /// Seconds of output written so far.

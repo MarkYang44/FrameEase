@@ -1409,3 +1409,18 @@ textarea {
 .flac-trial th, .flac-trial td:nth-child(2) { white-space: nowrap; }
 .flac-trial td { vertical-align: middle; }
 .flac-trial .muted { margin: 0; }
+
+/* Search and review surfaces share the same spacing as the workspace. */
+.filters .input { flex: 1 1 var(--field-short); }
+.work .filters { margin-block: var(--space-10); }
+.trial-actions { margin-inline-start: auto; }
+.trial-actions .btn { padding-inline: var(--space-8); }
+.drop .btn--ghost { margin-top: var(--space-8); }
+.dialog__body { text-wrap: pretty; }
+.result-list { max-height: 45vh; overflow: auto; overscroll-behavior: contain; }
+.result-row { padding: var(--space-10) var(--space-4); border-top: 1px solid var(--line); }
+.result-row > .small { display: block; margin-top: var(--space-4); }
+.result-row .check { font-size: var(--fs); font-weight: var(--weight-medium); }
+.result-row summary { color: var(--text); cursor: pointer; }
+.result-row[open] { user-select: text; }
+.listen-time { margin-inline-start: auto; font-variant-numeric: tabular-nums; }

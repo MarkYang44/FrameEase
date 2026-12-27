@@ -2,9 +2,9 @@ import { type CSSProperties, type PointerEvent, useEffect, useLayoutEffect, useR
 import { nextTrialId, api, fileSrc, on } from "../lib/api";
 import { bytes, clock, fileName, humanDuration, middleTruncate } from "../lib/format";
 import { notice, t } from "../lib/i18n";
-import { useStore } from "../lib/store";
+import { stagedSettings, useStore } from "../lib/store";
 import type { Notice, TrialMode, TrialRecommendation, TrialResult } from "../lib/types";
-import { minimumSavings, presetForLevel, qualityText } from "../lib/video";
+import { canSuggest, minimumSavings, presetForLevel, qualityText } from "../lib/video";
 import { Button, Dialog, Field, Segmented, Slider, Spinner } from "../components/ui";
 
 /** Before/after wipe: the result is clipped with clip-path inset, following the pointer. */
@@ -52,7 +52,7 @@ function Compare({ before, after }: { before: string | null; after: string | nul
   );
 }
 
-function Suggestions({ rec, apply }: { rec: TrialRecommendation; apply: () => void }) {
+function Suggestions({ rec, single, apply }: { rec: TrialRecommendation; single: boolean; apply: () => void }) {
   const name = (level: number) => t("q." + presetForLevel(level));
   return (
     <div className="block suggestions">
@@ -77,14 +77,14 @@ function Suggestions({ rec, apply }: { rec: TrialRecommendation; apply: () => vo
         ))}</tbody>
       </table>
       <div className="row row--wrap">
-        <span className="small muted grow">{t("trial.scope")}</span>
-        <Button variant="primary" onClick={apply}>{t("trial.apply")}</Button>
+        <span className="small muted grow">{t(single ? "smart.skip" : "trial.scope")}</span>
+        <Button variant="primary" onClick={apply}>{single ? t("smart.apply", { n: 1 }) : t("trial.apply")}</Button>
       </div>
     </div>
   );
 }
 
-function trialError(code: string) {
+export function trialError(code: string) {
   try {
     const parsed: Notice = JSON.parse(code);
     if (parsed?.code) return notice("issue", parsed);
@@ -116,9 +116,7 @@ export function TrialDialog({ open, onClose }: { open: boolean; onClose: () => v
   const from = Math.min(start, maxStart);
   const hdr = video && video.hdr !== "sdr";
   const v = settings?.video;
-  const canSuggest = v?.mode === "lossy" && !hdr && !v.transforms.rife && !v.transforms.crop &&
-    !v.transforms.rotate && !v.transforms.fps && settings?.subtitles.mode !== "burn" &&
-    (v.rate.kind === "level" || v.rate.kind === "native");
+  const comparable = settings && canSuggest(settings, video);
   const min = settings && !file?.info?.readableUntil ? minimumSavings(settings) : null;
   const sample = result?.samples?.[part];
   const seconds = sample?.duration ?? result?.segmentSecs ?? 0;
@@ -194,7 +192,7 @@ export function TrialDialog({ open, onClose }: { open: boolean; onClose: () => v
     setResult(null);
     setFrames(null);
     try {
-      const r = await api.trialRun({ path: file.path, settings, start: from, duration: Number(duration), metrics: true, mode, requestId: request });
+      const r = await api.trialRun({ path: file.path, settings: stagedSettings(file, settings), start: from, duration: Number(duration), metrics: true, mode, requestId: request });
       if (active.current !== request) return;
       setResult(r);
       setAt((r.samples?.[0]?.duration ?? r.segmentSecs) / 2);
@@ -269,14 +267,14 @@ export function TrialDialog({ open, onClose }: { open: boolean; onClose: () => v
               <Button onClick={() => { cancelTrial(); setRunning(false); }}>{t("trial.cancel")}</Button>
             ) : (
               <Button className="trial-run" variant={rec ? "default" : "primary"} onClick={run}
-                disabled={v?.mode === "copy" || (mode === "recommend" && !canSuggest)}>
+                disabled={v?.mode === "copy" || (mode === "recommend" && !comparable)}>
                 {t("trial.run")}
               </Button>
             )}
           </div>
 
           {v?.mode === "copy" ? <div className="issue">{t("issue.trialCopyMode")}</div>
-            : mode === "recommend" && !canSuggest && <div className="issue">{t("issue.trialNotComparable")}</div>}
+            : mode === "recommend" && !comparable && <div className="issue">{t("issue.trialNotComparable")}</div>}
           {running && (
             <div className="row" role="status">
               <Spinner /> <span className="muted">{progress && progress.total > 1 ? t("trial.progress", progress) : t("trial.running")}</span>
@@ -291,8 +289,11 @@ export function TrialDialog({ open, onClose }: { open: boolean; onClose: () => v
                   {est > size ? t("trial.larger", { size: bytes(size) }) : t("trial.belowMin", { min: min! })}
                 </div>
               )}
-              {rec && <Suggestions rec={rec} apply={() => {
-                useStore.getState().updateSettings(s => {
+              {rec && <Suggestions rec={rec} single={!!file.pick} apply={() => {
+                if (file.pick) {
+                  const c = rec.candidates.find(c => c.level === rec.level)!;
+                  useStore.getState().setPicks(new Map([[file.info!, { ...file.pick, level: c.level, quality: c.quality, bytes: c.estFullBytes }]]));
+                } else useStore.getState().updateSettings(s => {
                   s.video.level = rec.level;
                   s.video.rate = { kind: "level" };
                 });

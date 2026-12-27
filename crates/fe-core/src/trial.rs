@@ -8,7 +8,7 @@ use crate::job::{Notice, PlanSummary};
 use crate::media::{self, ff_path};
 use crate::plan::{self, PlanEnv, PlanError};
 use crate::process::{self, Outcome, RunOptions};
-use crate::settings::{IncompatiblePolicy, RateControl, SubtitleMode, Trim, VideoMode};
+use crate::settings::{IncompatiblePolicy, RateControl, Speed, SubtitleMode, Trim, VideoCodec, VideoMode};
 use crate::tools::FfmpegPaths;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -33,6 +33,7 @@ pub enum TrialMode {
     Single,
     Multi,
     Recommend,
+    Smart,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -51,6 +52,7 @@ pub struct Sample {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Candidate {
+    pub encoder: String,
     pub level: u8,
     pub quality: String,
     pub est_full_bytes: u64,
@@ -114,6 +116,47 @@ impl From<PlanError> for TrialError {
 mod flac;
 pub use flac::{FlacTrial, flac};
 
+/// Interleaved float PCM (original L/R, result L/R) for a single Web Audio
+/// clock. Decode a short preroll so lossy decoders settle after seeking.
+pub async fn audio_compare(
+    ffmpeg: &Path, job: &crate::job::Job, start: f64, cancel: &CancellationToken,
+) -> Result<Vec<u8>, &'static str> {
+    use crate::settings::JobSpec;
+    let (index, copied) = match &job.spec {
+        JobSpec::Audio(s) => (s.stream_index, false),
+        JobSpec::Extract(s) if s.audio_workspace => (s.stream_index, true),
+        _ => return Err("backend.listenFailed"),
+    };
+    if !start.is_finite() || start < 0.0 || !job.reusable() || job.state != crate::job::JobState::Done {
+        return Err("backend.listenChanged");
+    }
+    let src = ff_path(job.spec.primary_input());
+    let dst = ff_path(job.output.as_deref().ok_or("backend.fileMissing")?);
+    // Raw streams can lose the container's codec delay and seek index on
+    // extraction. Decode identical packets including priming on both sides,
+    // then trim the joined PCM once. Even input -ss 0 can drop the first packet.
+    let seek = if copied { 0.0 } else { (start - 3.0).max(0.0) };
+    let skip = (start - seek).to_string();
+    let offset = seek.to_string();
+    let stereo = "aformat=sample_rates=48000:sample_fmts=flt:channel_layouts=stereo,asetpts=N/SR/TB";
+    let filter = format!("[0:{index}]{stereo}[a];[1:a:0]{stereo}[b];[a][b]join=inputs=2:channel_layout=quad:map=0.0-FL|0.1-FR|1.0-BL|1.1-BR");
+    let mut args = vec!["-v", "error"];
+    for path in [&src, &dst] {
+        if copied { args.extend(["-flags2:a", "+skip_manual"]); }
+        if seek > 0.0 { args.extend(["-ss", &offset]); }
+        args.extend(["-i", path]);
+    }
+    args.extend(["-filter_complex", &filter, "-vn", "-sn", "-dn", "-ss", &skip, "-t", "12", "-f", "f32le", "pipe:1"]);
+    let output = tokio::select! {
+        _ = cancel.cancelled() => return Err("cancelled"),
+        r = process::run_capture(ffmpeg, &args, std::time::Duration::from_secs(30)) => r.map_err(|_| "backend.listenFailed")?,
+    };
+    if !output.success() || output.stdout.is_empty() || output.stdout.len() > 12 * 48000 * 16 || output.stdout.len() % 16 != 0 {
+        return Err("backend.listenFailed");
+    }
+    Ok(output.stdout)
+}
+
 async fn run_sample(
     ff: &FfmpegPaths, args: &[String], rife: Option<&crate::rife::Input>, dir: &Path, cancel: &CancellationToken,
 ) -> Result<(), TrialError> {
@@ -157,7 +200,8 @@ pub async fn analyze(
     let mut s = req.settings.clone();
     let reject = |code| TrialError::Rejected(Notice::new(code));
     if s.video.mode == VideoMode::Copy { return Err(reject("trialCopyMode")); }
-    let recommend = mode == TrialMode::Recommend;
+    let smart = mode == TrialMode::Smart;
+    let recommend = mode == TrialMode::Recommend || smart;
     let video = media.main_video().ok_or_else(|| reject("noVideoStream"))?;
     let tf = &s.video.transforms;
     // Scores are not meaningful when frame timing/content no longer matches.
@@ -179,6 +223,29 @@ pub async fn analyze(
     std::fs::create_dir_all(work_dir).map_err(|e| TrialError::Failed(e.to_string()))?;
     let output = work_dir.join("preview");
     let env = PlanEnv { caps, threads: caps.cpu.logical.max(1), temp_output: &output, work_dir, keyframes: None };
+    // Compare at most one usable encoder per codec, respecting the chosen
+    // speed class, container, bit depth and chroma policy. No raw CRF copying.
+    let mut profiles = Vec::new();
+    if smart {
+        let hardware = s.video.encoder.as_deref().and_then(crate::encoders::get)
+            .map_or(s.video.speed == Speed::Gpu, |def| def.is_hardware());
+        for codec in [VideoCodec::H264, VideoCodec::Hevc, VideoCodec::Av1] {
+            let mut defs: Vec<_> = crate::encoders::for_codec(codec)
+                .filter(|d| d.is_hardware() == hardware && caps.usable(d.name)).collect();
+            defs.sort_by_key(|d| Some(d.name) != s.video.encoder.as_deref());
+            for def in defs {
+                let mut profile = s.clone();
+                profile.video.codec = codec;
+                profile.video.encoder = Some(def.name.into());
+                profile.video.rate = RateControl::Level;
+                if plan::plan_convert(&profile, &media, &env).is_ok() {
+                    profiles.push(profile);
+                    break;
+                }
+            }
+        }
+        s = profiles.first().ok_or_else(|| reject("smartNoEncoder"))?.clone();
+    }
     // Resolve the original job *before* applying a sampling trim. This includes
     // its audio budget, actual readable duration and any requested trim.
     let full = plan::plan_convert(&s, &media, &env)?;
@@ -192,11 +259,14 @@ pub async fn analyze(
     let offset = s.trim.map_or(0.0, |t| t.start);
     let spans = spans(mode, req.start, req.duration, total);
     let levels: &[u8] = if recommend { &[25, 50, 75] } else { &[s.video.level] };
-    let total_work = spans.len() * levels.len();
-    let mut trials = Vec::with_capacity(levels.len());
+    if !smart { profiles.push(s.clone()); }
+    let total_work = spans.len() * levels.len() * profiles.len();
+    let mut trials = Vec::new();
     let mut step = 0;
-    for (index, &level) in levels.iter().enumerate() {
-        let mut settings = s.clone();
+    let mut failed = None;
+    'candidate: for index in 0..profiles.len() * levels.len() {
+        let level = levels[index % levels.len()];
+        let mut settings = profiles[index / levels.len()].clone();
         let mut summary = full.summary.clone();
         if recommend {
             settings.video.level = level;
@@ -220,7 +290,13 @@ pub async fn analyze(
             }
             let started = Instant::now();
             for pass in &plan.passes {
-                run_sample(ff, &pass.args, plan.rife.as_ref(), work_dir, cancel).await?;
+                if let Err(err) = run_sample(ff, &pass.args, plan.rife.as_ref(), work_dir, cancel).await {
+                    if smart { let _ = std::fs::remove_file(&out); }
+                    if !smart || cancel.is_cancelled() { return Err(err); }
+                    failed = Some(err);
+                    step += spans.len() - part;
+                    continue 'candidate;
+                }
             }
             let encode_secs = started.elapsed().as_secs_f64();
             let bytes = std::fs::metadata(&out).map_err(|e| TrialError::Failed(e.to_string()))?.len();
@@ -230,7 +306,13 @@ pub async fn analyze(
             } else {
                 (None, None, None)
             };
+            if smart { let _ = std::fs::remove_file(&out); }
             if cancel.is_cancelled() { return Err(TrialError::Cancelled); }
+            if smart && ssim.is_none() && vmaf.is_none() {
+                failed = Some(reject("trialNoMetrics"));
+                step += spans.len() - part;
+                continue 'candidate;
+            }
             samples.push(Sample { output: out, start, duration, bytes, encode_secs, psnr, ssim, vmaf });
             step += 1;
         }
@@ -245,7 +327,7 @@ pub async fn analyze(
         let mean = |field: fn(&Sample) -> Option<f64>| {
             samples.iter().map(field).sum::<Option<f64>>().map(|sum| sum / samples.len() as f64)
         };
-        trials.push(TrialResult {
+        trials.push((level, TrialResult {
             output: samples[0].output.clone(), start: samples[0].start, segment_secs, encode_secs, bytes,
             source_segment_bytes: media.duration.filter(|&d| d > 0.0).map(|d| (media.size as f64 * segment_secs / d) as u64),
             est_full_bytes: budget.or_else(|| total.map(|d| (bytes as f64 * d / segment_secs).round() as u64)),
@@ -254,26 +336,33 @@ pub async fn analyze(
             speed: (encode_secs > 0.0).then(|| segment_secs / encode_secs),
             psnr: mean(|p| p.psnr), ssim: mean(|p| p.ssim), vmaf: mean(|p| p.vmaf),
             summary, warnings: full.warnings.clone(), samples, recommendation: None,
-        });
+        }));
     }
     progress(step, total_work);
-    if !recommend { return Ok(trials.remove(0)); }
-    let vmaf = trials.iter().all(|t| t.vmaf.is_some());
+    if trials.is_empty() { return Err(failed.unwrap_or_else(|| reject("trialNoMetrics"))); }
+    if !recommend { return Ok(trials.remove(0).1); }
+    let vmaf = trials.iter().all(|(_, t)| t.vmaf.is_some());
     let (metric, threshold) = if vmaf { ("VMAF", 93.0) } else { ("SSIM", 0.96) };
     let mut candidates = Vec::new();
-    for (trial, &level) in trials.iter().zip(levels) {
+    for &(level, ref trial) in &trials {
         let score = trial.samples.iter().map(|x| if vmaf { x.vmaf } else { x.ssim })
             .try_fold(f64::INFINITY, |m, s| s.map(|s| m.min(s)))
             .ok_or_else(|| reject("trialNoMetrics"))?;
         candidates.push(Candidate {
+            encoder: trial.summary.encoder.clone().unwrap_or_default(),
             level, quality: trial.summary.quality.clone().unwrap_or_default(),
             est_full_bytes: trial.est_full_bytes.unwrap(), est_encode_secs: trial.est_encode_secs.unwrap(), score,
         });
     }
     let best = best_candidate(&candidates, threshold);
-    let mut selected = trials.remove(best);
-    for other in trials {
-        for sample in other.samples { let _ = std::fs::remove_file(sample.output); }
+    let (_, mut selected) = trials.swap_remove(best);
+    if smart {
+        selected.samples.clear();
+        selected.output.clear();
+    } else {
+        for (_, other) in trials {
+            for sample in other.samples { let _ = std::fs::remove_file(sample.output); }
+        }
     }
     selected.recommendation = Some(Recommendation {
         level: candidates[best].level, metric, threshold, quality_met: candidates[best].score >= threshold, candidates,
@@ -389,7 +478,7 @@ mod tests {
     #[test]
     fn weakest_scene_must_clear_the_floor_before_saving_space() {
         let choice = |level, score, est_full_bytes| Candidate {
-            level, score, est_full_bytes, quality: String::new(), est_encode_secs: 1.0,
+            level, score, est_full_bytes, encoder: String::new(), quality: String::new(), est_encode_secs: 1.0,
         };
         let options = [choice(25, 97.0, 1000), choice(50, 93.0, 750), choice(75, 88.0, 500)];
         assert_eq!(best_candidate(&options, 93.0), 1);

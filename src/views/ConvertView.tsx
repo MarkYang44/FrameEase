@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { toast } from "sonner";
-import { FlaskConical } from "lucide-react";
+import { FlaskConical, Undo2 } from "lucide-react";
 import { api, pickPaths, VIDEO_EXTENSIONS } from "../lib/api";
 import { bytes, clock, codecLabel, fileName, fps, middleTruncate } from "../lib/format";
 import { notice, t } from "../lib/i18n";
 import { offerAac, type Staged, useStore } from "../lib/store";
-import { Button, Chip } from "../components/ui";
+import { Button, Chip, IconButton } from "../components/ui";
+import { SmartVideo, pickLabel } from "./SmartVideo";
 import { Inspector } from "./Inspector";
 import { MediaWorkspace } from "./MediaWorkspace";
 import { StagedRowActions } from "./Queue";
@@ -27,11 +28,12 @@ export function ConvertView() {
         ] })}
         addPaths={addPaths}
         inspector={<Inspector />}
-        toolbar={staged.some(s => s.info) && (
+        toolbar={staged.some(s => s.info) && <div className="row row--wrap trial-actions">
+          <SmartVideo />
           <Button variant="ghost" onClick={e => { e.currentTarget.focus(); setTrialOpen(true); }}>
             <FlaskConical size={15} /> {t("staged.trial")}
           </Button>
-        )}
+        </div>}
       >
         {staged.length > 0 && <StagedSection />}
       </MediaWorkspace>
@@ -136,6 +138,14 @@ function StagedRow({ s }: { s: Staged }) {
               </span>
             )}
           </div>
+          {s.pick && (
+            <div className="item__sub">
+              <Chip tone="accent">{pickLabel(s.pick)}</Chip>
+              <IconButton label={t("smart.reset")} onClick={() => useStore.getState().setPicks(new Map([[s.info!, undefined]]))}>
+                <Undo2 size={14} />
+              </IconButton>
+            </div>
+          )}
           {p?.ok && p.plannedOutput && (
             <div className="item__sub" title={p.plannedOutput}>
               <span>→ {middleTruncate(fileName(p.plannedOutput), 56)}</span>

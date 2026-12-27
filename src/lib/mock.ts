@@ -200,6 +200,8 @@ export async function invoke<T>(cmd: string, args?: Record<string, unknown>): Pr
       return [] as PreviewResult[] as T;
     case "queue_snapshot":
       return { jobs, status: status() } as T;
+    case "queue_history":
+      return [] as T;
     default:
       return undefined as T;
   }
