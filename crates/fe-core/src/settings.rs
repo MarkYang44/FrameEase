@@ -110,6 +110,24 @@ pub enum Rotate {
     FlipV,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+pub enum RifeFps {
+    #[serde(rename = "30")]
+    Fps30,
+    #[default]
+    #[serde(rename = "60")]
+    Fps60,
+}
+
+impl RifeFps {
+    pub fn value(self) -> u8 {
+        match self {
+            Self::Fps30 => 30,
+            Self::Fps60 => 60,
+        }
+    }
+}
+
 /// Geometry/time changes. All are opt-in; the default keeps resolution and frame rate.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -119,6 +137,7 @@ pub struct Transforms {
     pub rotate: Option<Rotate>,
     pub fps: Option<f64>,
     pub rife: bool,
+    pub rife_fps: RifeFps,
 }
 
 impl Transforms {
@@ -392,6 +411,25 @@ pub struct ExtractSpec {
     pub output: OutputSettings,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioSpec {
+    pub input: PathBuf,
+    pub stream_index: u32,
+    pub codec: AudioCodec,
+    pub bitrate_kbps: u32,
+    pub output: OutputSettings,
+}
+
+impl AudioSpec {
+    pub fn extension(&self) -> &'static str {
+        match self.codec {
+            AudioCodec::Aac => "m4a",
+            other => other.probe_name(),
+        }
+    }
+}
+
 /// What a job does. Stored verbatim in the persisted queue.
 /// One value per job, so the size difference between variants is irrelevant.
 #[allow(clippy::large_enum_variant)]
@@ -401,6 +439,7 @@ pub enum JobSpec {
     Convert { input: PathBuf, settings: JobSettings },
     Mux(MuxSpec),
     Extract(ExtractSpec),
+    Audio(AudioSpec),
 }
 
 impl JobSpec {
@@ -409,6 +448,7 @@ impl JobSpec {
             JobSpec::Convert { input, .. } => input,
             JobSpec::Mux(m) => &m.main,
             JobSpec::Extract(e) => &e.input,
+            JobSpec::Audio(a) => &a.input,
         }
     }
     pub fn output_settings(&self) -> &OutputSettings {
@@ -416,6 +456,18 @@ impl JobSpec {
             JobSpec::Convert { settings, .. } => &settings.output,
             JobSpec::Mux(m) => &m.output,
             JobSpec::Extract(e) => &e.output,
+            JobSpec::Audio(a) => &a.output,
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn old_rife_settings_default_to_sixty_and_thirty_round_trips() {
+    let mut tf: Transforms = serde_json::from_str(r#"{"rife":true}"#).unwrap();
+    assert_eq!(tf.rife_fps, RifeFps::Fps60);
+    tf.rife_fps = RifeFps::Fps30;
+    let json = serde_json::to_value(&tf).unwrap();
+    assert_eq!(json["rifeFps"], "30");
+    assert_eq!(serde_json::from_value::<Transforms>(json).unwrap(), tf);
 }

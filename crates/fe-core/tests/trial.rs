@@ -65,11 +65,12 @@ async fn rife_trial_trims_and_keeps_duration() {
     let work = tempfile::tempdir().unwrap();
     let mut args = req(VideoCodec::H264, VideoMode::Lossy);
     args.settings.video.transforms.rife = true;
-    args.input = media("rife.mp4");
+    args.input = media("rife_low.mp4");
+    args.settings.video.transforms.rife_fps = RifeFps::Fps30;
     args.start = 0.5;
     args.duration = 1.0;
     let result = trial::run_trial(&ffmpeg(), &capabilities().await, &args, work.path(), &CancellationToken::new()).await.unwrap();
     let info = fe_core::media::probe(&ffmpeg().ffprobe, &result.output).await.unwrap();
-    assert_eq!(info.main_video().unwrap().nb_frames, Some(60));
+    assert_eq!(info.main_video().unwrap().nb_frames, Some(30));
     assert!(result.ssim.is_none());
 }

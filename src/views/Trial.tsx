@@ -41,10 +41,10 @@ function Compare({ before, after }: { before: string | null; after: string | nul
       {after && <img src={fileSrc(after)} alt={t("trial.result")} />}
       {before && <img className="compare__top" src={fileSrc(before)} alt={t("trial.original")} />}
       <div className="compare__bar" />
-      <span className="compare__tag" style={{ left: 8 }}>
+      <span className="compare__tag" style={{ left: "var(--space-8)" }}>
         {t("trial.original")}
       </span>
-      <span className="compare__tag" style={{ right: 8 }}>
+      <span className="compare__tag" style={{ right: "var(--space-8)" }}>
         {t("trial.result")}
       </span>
     </div>
@@ -127,10 +127,10 @@ export function TrialDialog({ open, onClose }: { open: boolean; onClose: () => v
       {!file ? (
         <p className="dialog__body">{t("trial.none")}</p>
       ) : (
-        <div className="block" style={{ gap: 14 }}>
-          <div className="row row--wrap" style={{ alignItems: "flex-end", gap: 14 }}>
+        <div className="block" style={{ gap: "var(--space-16)" }}>
+          <div className="row row--wrap trial-controls">
             <Field label={t("trial.file")}>
-              <select className="select" value={file.path} onChange={(e) => setPath(e.target.value)} style={{ maxWidth: 300 }}>
+              <select className="select" value={file.path} onChange={(e) => setPath(e.target.value)}>
                 {staged.map((s) => (
                   <option key={s.path} value={s.path}>
                     {middleTruncate(fileName(s.path), 40)}
@@ -138,7 +138,7 @@ export function TrialDialog({ open, onClose }: { open: boolean; onClose: () => v
                 ))}
               </select>
             </Field>
-            <div className="grow" style={{ minWidth: 200 }}>
+            <div className="grow" style={{ minWidth: "min(100%, var(--field-short))" }}>
               <Field label={`${t("trial.start")} ${clock(start)}`}>
                 <Slider label={t("trial.start")} min={0} max={Math.max(0, Math.floor(total - 1))} value={start} onChange={setStart} />
               </Field>
@@ -226,7 +226,7 @@ export function TrialDialog({ open, onClose }: { open: boolean; onClose: () => v
           )}
         </div>
       )}
-      <div className="dialog__actions" style={{ marginTop: 16 }}>
+      <div className="dialog__actions" style={{ marginTop: "var(--space-16)" }}>
         <Button
           onClick={() => {
             if (running) api.trialCancel();

@@ -12,7 +12,7 @@ Compress a batch, compare a short trial, trim a clip, or reorganize tracks. Fram
 ![macOS and Windows](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-555)
 [![MIT License](https://img.shields.io/badge/license-MIT-3457D5)](LICENSE)
 
-[Download v0.1.4](https://github.com/MarkYang44/FrameEase/releases/tag/v0.1.4) · [Quick start](#quick-start) · [Development](#development) · [Documentation](#documentation)
+[Download v0.1.5](https://github.com/MarkYang44/FrameEase/releases/tag/v0.1.5) · [Quick start](#quick-start) · [Development](#development) · [Documentation](#documentation)
 
 ## Overview
 
@@ -36,7 +36,8 @@ Browser previews with synthetic queue data, captured from the current interface.
 | Workflow | What it does |
 | --- | --- |
 | **Compress and convert** | H.264, HEVC, and AV1; quality presets, encoder-specific quality values, target bitrate or file size, and two-pass encoding where supported. |
-| **AI interpolation** | In lossy mode, select **RIFE AI interpolation · 60 fps**. Use single-pass encoding with progressive, limited-range 8-bit SDR YUV 4:2:0 footage. The worker uses RIFE v4.6, detects repeated frames and avoids blending across detected cuts. Preview fast motion for artifacts before queuing. |
+| **Audio compression** | Open **Audio** to batch-compress audio files or export a selected video soundtrack as AAC (M4A), MP3 or Opus at 64–320 kbps. Multichannel tracks are mixed down to stereo. Originals are kept. |
+| **AI interpolation** | In lossy mode, select **RIFE AI interpolation** and choose 30 or 60 fps (default). Use single-pass encoding with progressive, limited-range 8-bit SDR YUV 4:2:0 footage. The worker uses RIFE v4.6, detects repeated frames and avoids blending across detected cuts. Preview fast motion for artifacts before queuing. |
 | **Lossless encoding** | Enable only encoder/pixel-format combinations that pass self-tests, then compare every decoded output frame with the source. FFV1 archival output uses MKV. |
 | **Stream copy** | Remux or select tracks without re-encoding. Copied tracks are checked by their data hashes. |
 | **Trial encode** | Encode a short segment, compare images, and inspect available PSNR, SSIM, or VMAF metrics. Size estimates describe the selected segment only. |

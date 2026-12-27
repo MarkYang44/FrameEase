@@ -16,49 +16,58 @@ export function ConvertView() {
   const config = useStore((st) => st.config);
   const addPaths = useStore((st) => st.addPaths);
   const setConfig = useStore((st) => st.setConfig);
+  const [showOutput, setShowOutput] = useState(false);
   const [trialOpen, setTrialOpen] = useState(false);
 
   const addFiles = async () => addPaths(await pickPaths({ multiple: true, filters: [{ name: t("common.video"), extensions: VIDEO_EXTENSIONS }, { name: t("common.allFiles"), extensions: ["*"] }] }));
   const addFolder = async () => addPaths(await pickPaths({ directory: true, multiple: true }));
   const empty = staged.length === 0 && order.length === 0;
 
-  return (
-    <div className="convert">
-      <div className="work">
-        <div className="toolbar">
-          <Button variant={empty ? "default" : "primary"} onClick={addFiles}>
-            <FilePlus2 size={15} /> {t("add.files")}
-          </Button>
-          <Button onClick={addFolder}>
-            <FolderPlus size={15} /> {t("add.folder")}
-          </Button>
-          <Check checked={config?.recursiveScan ?? false} onChange={(c) => setConfig((x) => void (x.recursiveScan = c))}>
-            {t("add.recursive")}
-          </Check>
-          <span className="toolbar__grow" />
-          {staged.some((s) => s.info) && (
-            <Button variant="ghost" onClick={() => setTrialOpen(true)}>
-              <FlaskConical size={15} /> {t("staged.trial")}
-            </Button>
-          )}
-        </div>
+  const recursive = (
+    <Check checked={config?.recursiveScan ?? false} onChange={(c) => setConfig((x) => void (x.recursiveScan = c))}>
+      {t("add.recursive")}
+    </Check>
+  );
 
+  return (
+    <div className="convert" data-pane={showOutput ? "output" : "queue"}>
+      <div className="pane-switch" role="group" aria-label={t("nav.convert")}>
+        <button type="button" aria-pressed={!showOutput} onClick={() => setShowOutput(false)}>{t("queue.title")}</button>
+        <button type="button" aria-pressed={showOutput} onClick={() => setShowOutput(true)}>{t("ins.output")}</button>
+      </div>
+      <div className="work">
         {empty ? (
           <div className="drop">
             <div>
               <Film size={34} strokeWidth={1.4} />
               <div className="drop__title">{t("add.dropTitle")}</div>
               <p className="drop__hint">{t("add.dropHint")}</p>
-              <div className="row" style={{ justifyContent: "center" }}>
+              <div className="row row--wrap" style={{ justifyContent: "center" }}>
                 <Button variant="primary" onClick={addFiles}>
                   {t("add.files")}
                 </Button>
                 <Button onClick={addFolder}>{t("add.folder")}</Button>
               </div>
+              {recursive}
             </div>
           </div>
         ) : (
           <>
+            <div className="toolbar">
+              <Button variant={staged.length ? "default" : "primary"} onClick={addFiles}>
+                <FilePlus2 size={15} /> {t("add.files")}
+              </Button>
+              <Button onClick={addFolder}>
+                <FolderPlus size={15} /> {t("add.folder")}
+              </Button>
+              {recursive}
+              <span className="toolbar__grow" />
+              {staged.some((s) => s.info) && (
+                <Button variant="ghost" onClick={() => setTrialOpen(true)}>
+                  <FlaskConical size={15} /> {t("staged.trial")}
+                </Button>
+              )}
+            </div>
             {staged.length > 0 && <StagedSection />}
             <QueueSection />
           </>
@@ -115,7 +124,7 @@ function StagedSection() {
         <span className="small muted grow">{t(useAac ? "staged.aacHint" : "staged.startHint")}</span>
       </div>
       {fixes.length > 0 && (
-        <div className="row row--wrap" style={{ marginTop: 10 }}>
+        <div className="row row--wrap" style={{ marginTop: "var(--space-10)" }}>
           <span className="small muted">{t("staged.fixAll")}</span>
           {fixes.map((f) => (
             <Button key={f} size="sm" onClick={() => applyFix(f)}>

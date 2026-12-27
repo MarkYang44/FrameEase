@@ -175,9 +175,9 @@ pub async fn verify(expected: &Expected, ctx: &VerifyCtx<'_>, mut on_progress: i
                         }
                         Err(e) => checks.push(check("frameCount", false, format!("≈{n}"), e.to_string())),
                     },
-                    FrameCheck::Rife60(count) => {
+                    FrameCheck::Rife { fps: target, count } => {
                         let fps = v.fps.unwrap_or_default();
-                        checks.push(check("rifeFps", (fps - 60.0).abs() < 0.001, 60, fps));
+                        checks.push(check("rifeFps", (fps - f64::from(target)).abs() < 0.001, target, fps));
                         if let Some(n) = count {
                             match media::count_packets(ctx.ffprobe, ctx.output, v.index).await {
                                 Ok(b) => checks.push(check("frameCount", n.abs_diff(b) <= 2, n, b)),
@@ -277,8 +277,21 @@ fn decode_check(o: Outcome) -> Check {
     match o {
         Outcome::Success => check("decode", true, "完整解码无错误", "ok"),
         Outcome::Failed { tail, .. } | Outcome::Stalled { tail } => {
-            check("decode", false, "完整解码无错误", tail.last().cloned().unwrap_or_else(|| "decode failed".into()))
+            check("decode", false, "完整解码无错误", tail.first().cloned().unwrap_or_else(|| "decode failed".into()))
         }
         Outcome::Cancelled => check("decode", false, "完整解码无错误", "cancelled"),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn show_decode_cause_instead_of_thread_shutdown() {
+    let first = "missing picture in access unit with size 30";
+    let result = decode_check(Outcome::Failed {
+        code: Some(1),
+        signal: None,
+        tail: vec![first.into(), "no frame!".into(), "Terminating thread".into()],
+    });
+    assert!(!result.ok);
+    assert_eq!(result.actual, first);
 }

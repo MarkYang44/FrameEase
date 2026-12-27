@@ -26,6 +26,7 @@ ff -f lavfi -i "$V" -f lavfi -i "$A" -t 4 -c:v libx264 -preset veryfast -crf 23 
 
 # Short moving clip for real inference on CPU-only builders.
 ff -f lavfi -i "testsrc2=size=256x144:rate=30" -f lavfi -i "$A" -t 2 -c:v libx264 -c:a aac rife.mp4
+ff -f lavfi -i "testsrc2=size=256x144:rate=10" -f lavfi -i "$A" -t 2 -c:v libx264 -c:a aac rife_low.mp4
 
 # 2. AV1 (SVT-AV1) + Opus, MKV
 ff -f lavfi -i "$V" -f lavfi -i "$A" -t 4 -c:v libsvtav1 -preset 10 -crf 35 -g 60 \

@@ -84,7 +84,7 @@ export function SettingsView() {
           ) : (
             <p className="muted">—</p>
           )}
-          <div className="row">
+          <div className="row row--wrap">
             <Button onClick={changeBackend}>{t("set.changeBackend")}</Button>
             <Button onClick={redetect} disabled={busy}>
               {busy ? t("set.redetecting") : t("set.redetect")}
@@ -105,7 +105,7 @@ export function SettingsView() {
               <dt>{t("set.hwDecode")}</dt>
               <dd>{caps.hwDecode.length ? caps.hwDecode.map((h) => h.replace(":", " · ")).join(", ") : t("set.noHwDecode")}</dd>
             </dl>
-            <table className="table">
+            <table className="table encoder-list">
               <thead>
                 <tr>
                   <th>{t("ins.codec")}</th>
@@ -126,7 +126,7 @@ export function SettingsView() {
                   ) : (
                     g.list.map((e: EncoderCaps, i) => (
                       <tr key={e.name}>
-                        <td>{i === 0 ? codecLabel(g.codec) : ""}</td>
+                        <td>{i === 0 ? codecLabel(g.codec) : <span className="short-label">{codecLabel(g.codec)}</span>}</td>
                         <td>
                           {ENC_LABEL[e.name] ?? e.name} <span className="muted">{e.name}</span>
                         </td>
@@ -161,7 +161,7 @@ export function SettingsView() {
             <p className="small muted" style={{ margin: 0 }}>
               {t("set.losslessHint")}
             </p>
-            <table className="table">
+            <table className="table lossless-list">
               <tbody>
                 {caps.lossless.map((c) => (
                   <tr key={c.encoder + c.pixFmt}>
@@ -190,7 +190,7 @@ export function SettingsView() {
             {manifest?.path ?? "—"}
           </p>
           {manifest && manifest.pending > 0 && <p className="small bad-text">{t("queue.manifestPending", { n: manifest.pending })}</p>}
-          <div className="row">
+          <div className="row row--wrap">
             <Button disabled={!manifest} onClick={() => manifest && api.reveal(manifest.path).catch((e) => toast.error(String(e)))}>
               {t("set.openManifest")}
             </Button>
@@ -200,11 +200,11 @@ export function SettingsView() {
         {config && (
           <section className="block">
             <div className="block__title">{t("set.appearance")}</div>
-            <div className="row">
-              <span className="small muted" style={{ width: 60 }}>
+            <div className="row row--wrap">
+              <span className="small muted form-caption">
                 {t("set.theme")}
               </span>
-              <div style={{ width: 300 }}>
+              <div className="theme-picker">
                 <Segmented
                   label={t("set.theme")}
                   value={config.theme === "light" || config.theme === "dark" ? config.theme : "system"}
@@ -217,8 +217,8 @@ export function SettingsView() {
                 />
               </div>
             </div>
-            <div className="row">
-              <span className="small muted" style={{ width: 60 }}>
+            <div className="row row--wrap">
+              <span className="small muted form-caption">
                 {t("set.language")}
               </span>
               <select className="select" value={config.locale} onChange={(e) => setConfig((c) => void (c.locale = e.target.value))}>
@@ -264,7 +264,7 @@ export function SetupView() {
       <div className="center-page__box">
         {init.kind === "pending" && (
           <>
-            <div style={{ display: "grid", placeItems: "center", marginBottom: 14 }}>
+            <div style={{ display: "grid", placeItems: "center", marginBottom: "var(--space-16)" }}>
               <Spinner />
             </div>
             <div className="drop__title">{t("setup.detecting")}</div>

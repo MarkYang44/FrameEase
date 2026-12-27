@@ -22,6 +22,7 @@ export type Rotate = "cw90" | "ccw90" | "r180" | "flipH" | "flipV";
 
 export interface Transforms {
   rife: boolean;
+  rifeFps?: "30" | "60";
   crop: Crop | null;
   scale: Scale | null;
   rotate: Rotate | null;
@@ -119,6 +120,7 @@ export interface ExtractSpec {
 export type JobSpec =
   | { kind: "convert"; input: string; settings: JobSettings }
   | ({ kind: "mux" } & MuxSpec)
+  | { kind: "audio"; input: string; streamIndex: number; codec: Exclude<AudioCodec, "flac">; bitrateKbps: number; output: OutputSettings }
   | ({ kind: "extract" } & ExtractSpec);
 
 export type JobState = "waiting" | "needsInput" | "probing" | "encoding" | "muxing" | "verifying" | "done" | "cancelled" | "failed";

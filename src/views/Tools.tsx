@@ -186,7 +186,7 @@ function TimeInput({ value, onCommit }: { value: number; onCommit: (v: number) =
   return (
     <input
       className="input"
-      style={{ width: 120 }}
+      style={{ width: "var(--time-w)" }}
       value={text}
       onChange={(e) => setText(e.target.value)}
       onBlur={() => {
@@ -259,7 +259,7 @@ function MuxTab() {
             {t("mux.keepSubs")} ({info.subtitles.length})
           </Check>
           {tracks.length > 0 && (
-            <table className="table">
+            <table className="table tracks-editor">
               <thead>
                 <tr>
                   <th>{t("common.file")}</th>
@@ -276,7 +276,7 @@ function MuxTab() {
                       {tr.kind === "audio" ? t("common.audio") : t("common.subtitles")}: {fileName(tr.path)}
                     </td>
                     <td>
-                      <select className="select" value={tr.language ?? "und"} onChange={(e) => setTracks((ts) => ts.map((x, j) => (j === i ? { ...x, language: e.target.value } : x)))}>
+                      <select className="select" aria-label={t("mux.language")} value={tr.language ?? "und"} onChange={(e) => setTracks((ts) => ts.map((x, j) => (j === i ? { ...x, language: e.target.value } : x)))}>
                         {LANGS.map(([code, name]) => (
                           <option key={code} value={code}>
                             {t(name)}
@@ -285,10 +285,10 @@ function MuxTab() {
                       </select>
                     </td>
                     <td>
-                      <input className="input" value={tr.title ?? ""} onChange={(e) => setTracks((ts) => ts.map((x, j) => (j === i ? { ...x, title: e.target.value || null } : x)))} />
+                      <input className="input" aria-label={t("mux.trackTitle")} placeholder={t("mux.trackTitle")} value={tr.title ?? ""} onChange={(e) => setTracks((ts) => ts.map((x, j) => (j === i ? { ...x, title: e.target.value || null } : x)))} />
                     </td>
                     <td>
-                      <input type="checkbox" checked={tr.default} onChange={(e) => setTracks((ts) => ts.map((x, j) => (j === i ? { ...x, default: e.target.checked } : x)))} />
+                      <label className="check"><input type="checkbox" aria-label={t("mux.default")} checked={tr.default} onChange={(e) => setTracks((ts) => ts.map((x, j) => (j === i ? { ...x, default: e.target.checked } : x)))} /><span>{t("mux.default")}</span></label>
                     </td>
                     <td>
                       <button className="icon-btn" aria-label={t("common.remove")} onClick={() => setTracks((ts) => ts.filter((_, j) => j !== i))}>
@@ -300,12 +300,12 @@ function MuxTab() {
               </tbody>
             </table>
           )}
-          <div className="row">
+          <div className="row row--wrap">
             <Button onClick={() => addTracks("audio")}>{t("mux.addAudio")}</Button>
             <Button onClick={() => addTracks("subtitle")}>{t("mux.addSubtitle")}</Button>
           </div>
           <Field label={t("out.container")}>
-            <div style={{ width: 200 }}>
+            <div style={{ width: "min(100%, var(--field-short))" }}>
               <Segmented
                 label={t("out.container")}
                 value={container}
@@ -419,7 +419,7 @@ export function InfoView() {
     <div className="page">
       <div className="page__inner">
         <h1 className="page__title">{t("info.title")}</h1>
-        <div className="row">
+        <div className="row row--wrap">
           <FilePickRow path={path} info={info} error={error} pick={pick} label={t("info.pick")} />
           <span className="grow" />
           {info && (

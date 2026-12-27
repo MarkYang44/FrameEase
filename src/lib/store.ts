@@ -17,7 +17,7 @@ import type {
   QueueStatus,
 } from "./types";
 
-export type View = "convert" | "trim" | "mux" | "info" | "settings";
+export type View = "audio" | "convert" | "trim" | "mux" | "info" | "settings";
 
 export interface Staged {
   path: string;
@@ -53,6 +53,7 @@ interface Store {
   choice: EncoderChoice | null;
   staged: Staged[];
   view: View;
+  pendingAudio: string[];
   dropActive: boolean;
   dropHandler: ((paths: string[]) => void) | null;
   closeRequest: number | null;
@@ -155,6 +156,7 @@ export const useStore = create<Store>((set, get) => {
     choice: null,
     staged: [],
     view: "convert",
+    pendingAudio: [],
     dropActive: false,
     dropHandler: null,
     closeRequest: null,

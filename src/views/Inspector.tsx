@@ -133,6 +133,14 @@ export function Inspector() {
             >
               {t("rife.title")}
             </Check>
+            {v.transforms.rife && (
+              <Segmented<"30" | "60">
+                label={t("rife.fps")}
+                value={v.transforms.rifeFps ?? "60"}
+                onChange={(fps) => update((s) => { s.video.transforms.rifeFps = fps; })}
+                options={[{ value: "30", label: "30 fps" }, { value: "60", label: "60 fps" }]}
+              />
+            )}
             <p className="ins__explain">{t(!caps?.rife ? "issue.rifeMissing" : v.transforms.rife ? "rife.active" : "rife.hint")}</p>
           </div>
         )}
@@ -415,7 +423,7 @@ function SubtitleGroup({ libass }: { libass: boolean }) {
               </span>
               <input
                 className="input"
-                style={{ width: 64 }}
+                style={{ width: "var(--track-lang)" }}
                 placeholder={t("mux.language")}
                 value={e.language ?? ""}
                 onChange={(ev) => update((x) => void (x.subtitles.external[i].language = ev.target.value || null))}
@@ -625,7 +633,7 @@ function Advanced() {
             </select>
           </Field>
           <Field label={t("adv.fps")}>
-            <select className="select" disabled={tf.rife} value={tf.rife ? "60" : tf.fps ?? ""} onChange={(e) => update((x) => void (x.video.transforms.fps = e.target.value ? Number(e.target.value) : null))}>
+            <select className="select" disabled={tf.rife} value={tf.rife ? tf.rifeFps ?? "60" : tf.fps ?? ""} onChange={(e) => update((x) => void (x.video.transforms.fps = e.target.value ? Number(e.target.value) : null))}>
               <option value="">{t("adv.fpsKeep")}</option>
               {[60, 50, 30, 25, 24].map((f) => (
                 <option key={f} value={f}>
@@ -730,7 +738,7 @@ function Summary() {
       <div className="summary__line">
         <FileVideo2 size={14} />
         <span>
-          {v.transforms.rife && "RIFE 60 fps · "}{t("sum.output", { codec: v.mode === "copy" ? t("sum.sourceCodec") : codecLabel(v.codec), container: s.output.container.toUpperCase() })}
+          {v.transforms.rife && `RIFE ${v.transforms.rifeFps ?? "60"} fps · `}{t("sum.output", { codec: v.mode === "copy" ? t("sum.sourceCodec") : codecLabel(v.codec), container: s.output.container.toUpperCase() })}
         </span>
       </div>
       <div className="summary__line">

@@ -25,6 +25,10 @@ const dotClass = (j: Job) =>
 function targetChips(j: Job) {
   const p = j.plan;
   const spec = j.spec;
+  if (spec.kind === "audio") return [
+    <Chip key="codec" tone="accent">{spec.codec === "aac" ? "AAC · M4A" : spec.codec.toUpperCase()}</Chip>,
+    <Chip key="rate">{spec.bitrateKbps} kbps</Chip>,
+  ];
   if (spec.kind === "extract") return [<Chip key="k">{t("job.extractTrack", { n: spec.streamIndex })}</Chip>];
   if (spec.kind === "mux") return [<Chip key="k">{t("mux.tabMux")}</Chip>, <Chip key="c">{spec.output.container.toUpperCase()}</Chip>];
   const s = spec.settings;
@@ -40,7 +44,7 @@ function targetChips(j: Job) {
   if (s.video.mode === "lossless") chips.push(<Chip key="m" tone="ok">{t("common.lossless")}</Chip>);
   else if (s.video.mode === "copy") chips.push(<Chip key="m">{t("common.streamCopy")}</Chip>);
   else if (p?.quality) chips.push(<Chip key="q">{qualityText(p.quality, p.encoder)}</Chip>);
-  if (s.video.transforms.rife) chips.push(<Chip key="rife" tone="accent">RIFE 60 fps</Chip>);
+  if (s.video.transforms.rife) chips.push(<Chip key="rife" tone="accent">RIFE {s.video.transforms.rifeFps ?? "60"} fps</Chip>);
   if (s.trim) chips.push(<Chip key="t">{t("job.trimRange", { start: clock(s.trim.start), end: s.trim.end !== null ? clock(s.trim.end) : t("job.end") })}</Chip>);
   if (p?.hw) chips.push(<Chip key="hw">GPU</Chip>);
   if (s.audio.mode === "none") chips.push(<Chip key="a">{t("job.noAudio")}</Chip>);
@@ -113,7 +117,7 @@ const JobRow = memo(function JobRow({ job, index, total }: { job: Job; index: nu
             </IconButton>
           )}
           <IconButton label={t("job.details")} aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-            <ChevronDown size={15} style={{ transform: open ? "rotate(180deg)" : undefined, transition: "transform 160ms cubic-bezier(0.23,1,0.32,1)" }} />
+            <ChevronDown size={15} style={{ transform: open ? "rotate(180deg)" : undefined, transition: "transform var(--d-fast) var(--ease-out)" }} />
           </IconButton>
           <Menu
             align="right"
@@ -247,7 +251,7 @@ const JobRow = memo(function JobRow({ job, index, total }: { job: Job; index: nu
         <div className="details selectable">
           {job.verify && (
             <>
-              <div className="ins__label" style={{ marginBottom: 6 }}>
+              <div className="ins__label" style={{ marginBottom: "var(--space-6)" }}>
                 {t("job.checks")}
               </div>
               <div className="checks">
@@ -263,7 +267,7 @@ const JobRow = memo(function JobRow({ job, index, total }: { job: Job; index: nu
               </div>
             </>
           )}
-          <dl className="kv" style={{ marginTop: job.verify ? 10 : 0 }}>
+          <dl className="kv" style={{ marginTop: job.verify ? "var(--space-10)" : 0 }}>
             <dt>{t("job.source")}</dt>
             <dd>{job.spec.kind === "convert" ? job.spec.input : job.spec.kind === "mux" ? job.spec.main : job.spec.input}</dd>
             {out && (
@@ -291,7 +295,7 @@ const JobRow = memo(function JobRow({ job, index, total }: { job: Job; index: nu
           {job.error?.detail && <pre className="log">{job.error.detail}</pre>}
           {log !== null && <pre className="log">{log || t("job.emptyLog")}</pre>}
           {log === null && job.logPath && (
-            <Button size="sm" variant="ghost" onClick={showLog} style={{ marginTop: 8 }}>
+            <Button size="sm" variant="ghost" onClick={showLog} style={{ marginTop: "var(--space-8)" }}>
               <FileText size={13} /> {t("job.log")}
             </Button>
           )}
@@ -307,6 +311,7 @@ export function QueueSection() {
   const manifest = useStore((st) => st.manifest);
   const doneCount = jobs.filter((j) => j.state === "done").length;
   const conc = status?.concurrency;
+  const concurrency = conc?.kind === "fixed" ? conc.n : t("queue.concurrencyAuto");
   const setConc = (n: number | null) => api.setConcurrency(n === null ? { kind: "auto" } : { kind: "fixed", n }).catch((e) => toast.error(String(e)));
 
   return (
@@ -317,14 +322,14 @@ export function QueueSection() {
           {status && status.running > 0 ? t("queue.running", { n: status.running }) : status?.paused && jobs.length ? t("queue.paused") : ""}
           {status && status.waiting > 0 ? t("queue.waitingCount", { n: status.waiting }) : ""}
         </span>
-        <span className="grow" />
         {jobs.length > 0 && (
-          <>
+          <div className="queue-controls">
             <Menu
               align="right"
               trigger={({ toggle }) => (
-                <Button size="sm" variant="ghost" onClick={toggle}>
-                  {t("queue.concurrency")}: {conc?.kind === "fixed" ? conc.n : t("queue.concurrencyAuto")}
+                <Button size="sm" variant="ghost" onClick={toggle} aria-label={t("queue.concurrency") + ": " + concurrency}>
+                  <span className="full-label">{t("queue.concurrency")}: {concurrency}</span>
+                  <span className="short-label">{t("queue.parallelShort")}: {concurrency}</span>
                 </Button>
               )}
               items={[
@@ -339,15 +344,16 @@ export function QueueSection() {
             <Button size="sm" onClick={() => api.setPaused(!status?.paused).catch((e) => toast.error(String(e)))}>
               {status?.paused ? t("queue.resume") : t("queue.pause")}
             </Button>
-            <HoldButton disabled={doneCount === 0} onConfirm={() => api.clearFinished().catch((e) => toast.error(String(e)))}>
-              {t("queue.clearDone")}
+            <HoldButton label={t("queue.clearDone")} disabled={doneCount === 0} onConfirm={() => api.clearFinished().catch((e) => toast.error(String(e)))}>
+              <span className="full-label">{t("queue.clearDone")}</span>
+              <span className="short-label">{t("queue.holdShort")}</span>
             </HoldButton>
-          </>
+          </div>
         )}
       </div>
 
       {status && status.recovered > 0 && status.paused && (
-        <div className="banner banner--ask" style={{ marginBottom: 10 }}>
+        <div className="banner banner--ask" style={{ marginBottom: "var(--space-10)" }}>
           <span className="grow">{t("queue.recovered", { n: status.recovered })}</span>
           <Button size="sm" variant="primary" onClick={() => api.setPaused(false)}>
             {t("queue.resumeRecovered")}
@@ -355,12 +361,12 @@ export function QueueSection() {
         </div>
       )}
       {status?.blocked === "memory" && (
-        <div className="banner banner--ask" style={{ marginBottom: 10 }}>
+        <div className="banner banner--ask" style={{ marginBottom: "var(--space-10)" }}>
           {t("queue.blockedMemory")}
         </div>
       )}
       {manifest && manifest.pending > 0 && (
-        <div className="banner banner--ask" style={{ marginBottom: 10 }}>
+        <div className="banner banner--ask" style={{ marginBottom: "var(--space-10)" }}>
           <span className="grow">{t("queue.manifestPending", { n: manifest.pending })}</span>
           <Button size="sm" onClick={() => api.manifestFlush().then((m) => useStore.setState({ manifest: m }))}>
             {t("queue.manifestRetry")}

@@ -1,0 +1,168 @@
+import { expect, test, type Page } from "@playwright/test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { loadSample } from "./sample";
+import tokens from "../../design/tokens.json" with { type: "json" };
+
+type Capture = { file: string; issues: string[] };
+const { desktop, tablet, wide } = tokens.breakpoints;
+const sizes = [
+  [1280, 820], [desktop, 620], [768, 1024], [390, 844], [320, 568],
+];
+const modes = [["zh-CN", "light"], ["en", "dark"]] as const;
+
+// Check scroll containers as well as the viewport. A clipped panel can mask a page-level pass.
+async function inspect(page: Page) {
+  return page.evaluate(async () => {
+    await document.fonts.ready;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const issues = new Set<string>();
+    const nodes = (s: string) => [...document.querySelectorAll<HTMLElement>(s)].filter(e => e.offsetWidth);
+    const label = (e: Element) => e.classList[0] || e.tagName;
+    const groups = ".app,.main,.convert,.pane-switch,.work,.page,.inspector,.summary,.item,.block,.row,.dialog,.menu,.table,.kv,.seg,.checks,.toolbar,.queue-controls,.section__head,.audio-options,.audio-file,.dialog__actions,.item__main,.details,.nav,.banner,.drop";
+    for (const e of [document.documentElement, ...nodes(groups + ",button,.chip,.field,.item__actions")]) {
+      const dx = e.scrollWidth - e.clientWidth;
+      if (dx > 1) issues.add(label(e) + " overflow " + dx + "px");
+      if (e.matches("button,.chip,.app,.nav,.drop,.pane-switch") && e.scrollHeight > e.clientHeight + 1)
+        issues.add(label(e) + " clipped vertically");
+    }
+    for (const el of nodes("button,select,input,.dialog,.menu,.table,.seg,.summary,.nav,.page__title")) {
+      const r = el.getBoundingClientRect();
+      if (el.closest(".drop")) {
+        const container = el.closest(".drop")!.getBoundingClientRect();
+        if (r.top < container.top || r.bottom > container.bottom) issues.add("Action outside drop area");
+      }
+      if (r.left < -1 || r.right > innerWidth + 1) issues.add(label(el) + " outside viewport");
+      if (el.matches(".dialog,.menu,.nav") && (r.top < -1 || r.bottom > innerHeight + 1))
+        issues.add(label(el) + " outside height");
+    }
+    for (const group of nodes(".toolbar,.queue-controls,.section__head,.item__actions,.row,.nav,.dialog__actions,.seg,.item__main")) {
+      const boxes = [...group.children].filter(el => !el.matches(".seg__thumb") && el.getClientRects().length)
+        .map(el => el.getBoundingClientRect()).filter(r => r.width > 1 && r.height > 1);
+      boxes.forEach((a, i) => {
+        if (boxes.slice(i + 1).some(b => Math.min(a.right,b.right)-Math.max(a.left,b.left) > 1 &&
+          Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top) > 1)) issues.add(label(group) + " overlapping children");
+      });
+    }
+    return [...issues];
+  });
+}
+
+function report(dir: string, captures: Capture[]) {
+  writeFileSync(dir + "/report.json", JSON.stringify(captures, null, 2));
+  writeFileSync(dir + "/index.html", `<!doctype html><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FrameEase · Visual review</title>
+<style>body{font:14px system-ui;background:#f5f5f7;padding:1rem}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:24px}img{max-width:100%;max-height:70vh;border-radius:9px;box-shadow:0 2px 10px #0002}strong{color:#af2034}a{display:block;color:inherit;text-decoration:none}p{font-weight:600}</style>
+<h1>FrameEase · Visual review</h1><p>${captures.length} screenshots · ${captures.filter(c => c.issues.length).length} flagged · Select a screenshot for full size</p>
+<main>${captures.map(({file,issues}) => `<a href="${file}"><p>${file}</p><strong>${issues.join(" · ")}</strong><img loading="lazy" src="${file}" alt="${file}"></a>`).join("")}</main>`);
+}
+
+test("render and inspect FrameEase layouts", async ({context}, info) => {
+  const baseline = info.project.name === "before";
+  const dir = "artifacts/design/" + info.project.name;
+  mkdirSync(dir, {recursive:true});
+  const captures: Capture[] = [];
+  const errors: string[] = [];
+  const capture = async (page: Page, name: string) => {
+    await page.mouse.move(0, 0);
+    const file = name + ".png";
+    const issues = await inspect(page);
+    await page.screenshot({ path: dir + "/" + file, animations: "disabled" });
+    captures.push({file, issues});
+  };
+  try {
+    await Promise.all(sizes.map(async ([width, height]) => {
+      const page = await context.newPage();
+      page.on("pageerror", error => errors.push(error.message));
+      for (const [locale, theme] of modes) {
+        const snap = (state: string) => capture(page, [width,locale,theme,state].join("-"));
+        await page.setViewportSize({width,height});
+        await page.goto("/?still");
+        await page.waitForFunction(() => !!window.__fe?.getState().choice);
+        const media = await loadSample(page);
+        await page.evaluate(([locale, theme]) => window.__fe.getState().setConfig(c => {
+          c.locale = locale; c.theme = theme;
+        }), [locale, theme] as const);
+        await snap("queue");
+        await page.locator('.item[data-state="failed"]').evaluate(e => e.scrollIntoView({block:"center"}));
+        await snap("errors");
+        await page.locator(".work").evaluate(e => e.scrollTop = 0);
+        const nav = page.locator(".nav__item");
+        const output = page.locator(".pane-switch button").last();
+        const split = width < desktop;
+        if (split) {
+          await output.click();
+          await expect(page.locator(".work")).toBeHidden();
+          await snap("output");
+        }
+        await page.locator(".inspector [aria-haspopup=menu]").first().click();
+        await page.locator('.menu[data-state="open"]').waitFor();
+        await snap("presets");
+        await page.keyboard.press("Escape");
+        await page.locator(".menu").waitFor({state:"hidden"});
+        await page.getByRole("checkbox", { name: /RIFE/ }).check();
+        await page.getByRole("radio", { name: "30 fps" }).click();
+        await snap("rife");
+        await page.locator(".disclosure__btn").first().click();
+        await page.locator(".inspector").evaluate(e => e.scrollTop = e.scrollHeight);
+        await snap("advanced");
+        await page.locator(".inspector").evaluate(e => e.scrollTop = 0);
+        if (split) await page.locator(".pane-switch button").first().click();
+        await page.locator('.item[data-state="done"] [aria-expanded]').first().click();
+        await snap("details");
+        await page.locator('.item[data-state="done"] [aria-expanded]').first().click();
+        await page.locator(".work").evaluate(e => e.scrollTop = 0);
+        await page.evaluate(media => {
+          window.__fe.setState({ staged: [{path: media.path, info: media, loading: false, preview: null, error: null}] });
+        }, media);
+        await snap("staged");
+        await page.locator(".toolbar button:last-child").click();
+        await page.locator(".dialog").waitFor();
+        await snap("trial");
+        await page.keyboard.press("Escape");
+        await page.locator(".dialog").waitFor({state:"hidden"});
+        for (const [index, view] of ["trim","mux","audio","info","settings"].entries()) {
+          await nav.nth(index + 1).click();
+          if (view !== "settings") {
+            await page.waitForFunction(() => !!window.__fe.getState().dropHandler);
+            await page.evaluate(() => window.__fe.getState().dropHandler?.(["/samples/Studio recording - chapter 001.mp4"]));
+            await expect(page.locator(".page__inner")).toContainText("001.mp4");
+            if (view === "trim") await page.locator(".frame img").first().waitFor();
+          }
+          await snap(view);
+          if (view === "mux") {
+            await page.getByRole("tab").last().click();
+            await page.evaluate(() => window.__fe.getState().dropHandler?.(["/samples/input.mp4"]));
+            await page.locator(".table").waitFor();
+            await snap("extract");
+          }
+          if (view === "settings") {
+            await page.locator(".page").evaluate(e => e.scrollTop = e.scrollHeight);
+            await snap("appearance");
+          }
+        }
+        await page.evaluate(() => window.__fe.setState({staged:[],order:[],jobs:{},status:null}));
+        await nav.first().click();
+        await expect(page.locator(".drop")).toBeVisible();
+        await snap("empty");
+      }
+      await page.close();
+    }));
+    if (!baseline) {
+      const page = await context.newPage();
+      page.on("pageerror", error => errors.push(error.message));
+      await page.goto("/?still");
+      await page.waitForFunction(() => !!window.__fe?.getState().choice);
+      for (const width of [tablet-1,tablet,desktop-1,wide-1,wide]) {
+        await page.setViewportSize({width,height:620});
+        await capture(page, width+"-boundary");
+      }
+    }
+  } finally {
+    report(dir, captures.sort((a,b) => a.file.localeCompare(b.file)));
+  }
+  const failed = captures.filter(c => c.issues.length);
+  console.log(`${captures.length} captures, ${failed.length} flagged. See ${dir}/index.html`);
+  expect(errors).toEqual([]);
+  if (!baseline) expect(failed.slice(0,3)).toEqual([]);
+});

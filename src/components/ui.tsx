@@ -391,7 +391,7 @@ export function Menu({ trigger, items, align = "left" }: { trigger: (p: { open: 
 }
 
 /** Bulk/destructive actions: press and hold instead of a confirmation dialog. */
-export function HoldButton({ children, onConfirm, ms = 1200, disabled }: { children: ReactNode; onConfirm: () => void; ms?: number; disabled?: boolean }) {
+export function HoldButton({ children, onConfirm, ms = 1200, disabled, label }: { children: ReactNode; label: string; onConfirm: () => void; ms?: number; disabled?: boolean }) {
   const [holding, setHolding] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const start = () => {
@@ -411,6 +411,8 @@ export function HoldButton({ children, onConfirm, ms = 1200, disabled }: { child
       type="button"
       className="btn btn--sm btn--ghost hold"
       data-holding={holding}
+      title={label}
+      aria-label={label}
       disabled={disabled}
       onPointerDown={start}
       onPointerUp={stop}

@@ -1,0 +1,6 @@
+interface:
+  display_name: "FrameEase UI"
+  short_description: "Design, render and review responsive FrameEase pages"
+  default_prompt: "Use $frameease-ui to implement and visually verify a FrameEase UI change across desktop, tablet and phone."
+policy:
+  allow_implicit_invocation: true

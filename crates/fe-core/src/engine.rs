@@ -768,6 +768,7 @@ impl Inner {
         let started = Instant::now();
         let result = match &job.spec {
             JobSpec::Convert { input, settings } => self.run_convert(id, input, settings, run, &work_dir, &log).await,
+            JobSpec::Audio(a) => self.run_audio(id, a, run, &work_dir, &log).await,
             JobSpec::Extract(e) => self.run_extract(id, e, run, &work_dir, &log).await,
             JobSpec::Mux(m) => self.run_mux(id, m, run, &work_dir, &log).await,
         };
@@ -864,6 +865,21 @@ impl Inner {
             }
         };
         self.execute(id, plan, &media, vec![input.to_path_buf()], &desired, &temp, settings.output.conflict, run, work_dir, log).await
+    }
+
+    async fn run_audio(self: &Arc<Self>, id: &str, spec: &AudioSpec, run: &Arc<Running>, work_dir: &Path, log: &Path) -> Result<PathBuf, Fail> {
+        self.check_backend()?;
+        let media = self.probe_input(&spec.input).await?;
+        self.update(id, false, |j| j.source = Some(media.summary()));
+        let dir = fsx::output_dir_for(&spec.input, &spec.output);
+        let stem = spec.input.file_stem().unwrap_or_default().to_string_lossy();
+        let name = fsx::sanitize_file_name(&format!("{stem}_{}k", spec.bitrate_kbps));
+        let desired = fsx::plan_named_output(&spec.input, &dir, &name, spec.extension(), spec.output.conflict, &self.reserved_outputs(id));
+        let temp = fsx::temp_path_for(&desired, id);
+        let caps = self.caps();
+        let env = PlanEnv { caps: &caps, threads: 1, temp_output: &temp, work_dir, keyframes: None };
+        let plan = plan::plan_audio_file(spec, &media, &env).map_err(|notice| Fail::Error(notice, JobState::Probing, None))?;
+        self.execute(id, plan, &media, vec![spec.input.clone()], &desired, &temp, spec.output.conflict, run, work_dir, log).await
     }
 
     async fn run_extract(self: &Arc<Self>, id: &str, spec: &ExtractSpec, run: &Arc<Running>, work_dir: &Path, log: &Path) -> Result<PathBuf, Fail> {

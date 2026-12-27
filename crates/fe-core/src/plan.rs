@@ -59,7 +59,7 @@ pub enum FrameCheck {
     SameAsSource,
     /// About this many frames (frame-rate change / trim), ±2%.
     Approx(u64),
-    Rife60(Option<u64>),
+    Rife { fps: u8, count: Option<u64> },
     Skip,
 }
 
@@ -794,6 +794,7 @@ pub fn plan_convert(settings: &JobSettings, media: &MediaInfo, env: &PlanEnv) ->
     };
     let mut rife = None;
     let ai = vs.transforms.rife;
+    let rife_fps = vs.transforms.rife_fps.value();
     if ai && !caps.rife {
         issues.push(Issue::new(Notice::new("rifeMissing")).fix("disableRife"));
     }
@@ -1156,12 +1157,12 @@ pub fn plan_convert(settings: &JobSettings, media: &MediaInfo, env: &PlanEnv) ->
                 decode.extend(input_opts.clone());
                 decode.extend(["-i".into(), ff_path(&media.path)]);
                 decode.extend(out_opts.clone());
-                decode.extend(["-map".into(), source_map, "-vf".into(), "fps=60:start_time=0".into()]);
+                decode.extend(["-map".into(), source_map, "-vf".into(), format!("fps={rife_fps}:start_time=0")]);
                 let rgb = if cfg!(windows) { "bgr24" } else { "rgb24" };
                 decode.extend(strs(&["-pix_fmt", rgb, "-f", "rawvideo", "pipe:1"]));
                 rife = Some(crate::rife::Input { decode, width: dw, height: dh });
                 source_map = format!("{}:v:0", 1 + subs.inputs.iter().filter(|arg| *arg == "-i").count());
-                geometry.fps = Some(60.0);
+                geometry.fps = Some(f64::from(rife_fps));
                 let matrix = if v.color_space.as_deref() == Some("bt709") { "bt709" } else { "bt601" };
                 chain.push(format!("scale=out_color_matrix={matrix},format=yuv420p"));
                 if let Some((num, den)) = v.sar.as_deref().and_then(|r| r.split_once(':'))
@@ -1179,7 +1180,7 @@ pub fn plan_convert(settings: &JobSettings, media: &MediaInfo, env: &PlanEnv) ->
                 }
                 tags.push("range=tv".into());
                 chain.push(format!("setparams={}", tags.join(":")));
-                warnings.push(Notice::new("rifeActive"));
+                warnings.push(Notice::new("rifeActive").with("fps", rife_fps));
             }
             if let Some(f) = &subs.burn_text {
                 chain.push(f.clone());
@@ -1243,7 +1244,7 @@ pub fn plan_convert(settings: &JobSettings, media: &MediaInfo, env: &PlanEnv) ->
                 let rgb = if cfg!(windows) { "bgr24" } else { "rgb24" };
                 main.extend(strs(&["-f","rawvideo","-pixel_format",rgb,"-video_size"]));
                 main.push(format!("{dw}x{dh}"));
-                main.extend(strs(&["-framerate","60","-i","pipe:0"]));
+                main.extend(["-framerate".into(), rife_fps.to_string(), "-i".into(), "pipe:0".into()]);
             }
             main.extend(out_opts.clone());
             main.extend(graph.clone());
@@ -1304,7 +1305,7 @@ pub fn plan_convert(settings: &JobSettings, media: &MediaInfo, env: &PlanEnv) ->
                         let (start, end) = trim_range.unwrap_or((0.0, None));
                         end.unwrap_or(d).min(d) - start
                     });
-                    FrameCheck::Rife60(duration.map(|d| (60.0 * d).round() as u64))
+                    FrameCheck::Rife { fps: rife_fps, count: duration.map(|d| (f64::from(rife_fps) * d).round() as u64) }
                 } else { frames_for(geometry.fps) },
                 color: color_of(v),
                 hdr_metadata: v.hdr != HdrKind::Sdr && v.mastering_display.is_some(),
@@ -1382,6 +1383,53 @@ pub fn stream_kind(media: &MediaInfo, index: u32) -> Option<(&'static str, Strin
         return Some(("audio", a.codec.clone()));
     }
     media.subtitles.iter().find(|s| s.index == index).map(|s| ("subtitle", s.codec.clone()))
+}
+
+/// Standalone lossy audio export. Map only the selected stream, excluding cover art.
+pub fn plan_audio_file(spec: &AudioSpec, media: &MediaInfo, env: &PlanEnv) -> Result<EncodePlan, Notice> {
+    let track = media.audio.iter().find(|a| a.index == spec.stream_index)
+        .ok_or_else(|| Notice::new("audioTrackMissing"))?;
+    let kbps = spec.bitrate_kbps;
+    if !matches!(kbps, 64 | 96 | 128 | 160 | 192 | 256 | 320) || spec.codec.is_lossless() {
+        return Err(Notice::new("audioSettingsInvalid"));
+    }
+    let encoder = spec.codec.encoder();
+    if !env.caps.has_audio_encoder(encoder) {
+        return Err(Notice::new("audioEncoderUnavailable").with("codec", encoder));
+    }
+    let mut args = head();
+    args.extend(["-xerror".into(), "-i".into(), ff_path(&media.path), "-map".into(), format!("0:{}", track.index)]);
+    args.extend(strs(&["-vn", "-sn", "-dn", "-map_chapters", "-1", "-c:a", encoder]));
+    args.extend(["-b:a".into(), format!("{kbps}k")]);
+    if track.channels > 2 {
+        args.extend(strs(&["-ac", "2"]));
+    }
+    if !spec.output.keep_metadata {
+        args.extend(strs(&["-map_metadata", "-1"]));
+    }
+    let muxer = if spec.codec == AudioCodec::Aac { "ipod" } else { spec.extension() };
+    args.extend(["-f".into(), muxer.into(), ff_path(env.temp_output)]);
+    let duration = track.duration.or(media.duration);
+    let estimate = duration.map(|d| (d * f64::from(kbps) * 125.0) as u64);
+    let codec = spec.codec.probe_name();
+    Ok(EncodePlan {
+        rife: None,
+        passes: vec![Pass { args, label: None, weight: 0.85, stage: JobState::Encoding }],
+        prep: vec![],
+        expected: Expected {
+            video: None, container: None, subtitles: 0, duration,
+            audio: vec![ExpectedAudio { source_index: track.index, codec: codec.into(), copied: false }],
+            hash_streams: vec![], lossless_source_opts: None, source_video_index: None,
+        },
+        summary: PlanSummary {
+            kind: "audio".into(), video: "none".into(), audio: codec.into(), subtitles: "none".into(),
+            container: spec.extension().into(), encoder: Some(encoder.into()), quality: Some(format!("bitrate:{kbps}")),
+            est_size: estimate, est_reliability: "estimate".into(), threads: Some(1), ..Default::default()
+        },
+        duration, encoder: Some(encoder.into()), warnings: vec![],
+        est_upper_bytes: estimate.unwrap_or(media.size).saturating_mul(2).saturating_add(4_000_000),
+        est_memory_mb: 96, hw_encoder: false, verify_weight: 0.15,
+    })
 }
 
 /// Extract one stream without re-encoding (text subs in MP4 become SRT).
@@ -1901,6 +1949,10 @@ mod tests {
         assert!(has(&args(&p), &["-i", "pipe:0", "-vf"]));
         assert!(has(&args(&p), &["-map", "1:v:0"]));
         assert!(has(&args(&p), &["-map", "0:1", "-c:a:0", "copy"]));
+        s.video.transforms.rife_fps = RifeFps::Fps30;
+        let p = run(&s, &m).unwrap();
+        assert!(has(&p.rife.as_ref().unwrap().decode, &["-vf", "fps=30:start_time=0"]));
+        assert!(has(&args(&p), &["-framerate", "30", "-i", "pipe:0"]));
         assert!(fixes(run(&s, &media("hdr10")).unwrap_err()).contains(&"disableRife".into()));
     }
 

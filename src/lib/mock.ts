@@ -1,5 +1,5 @@
 // Browser-only stand-in used to check layouts in a plain web view (the window
-// shows a banner saying so). It never runs encodes and is not used by tests.
+// shows a banner saying so). It never runs encodes.
 import type { Bootstrap, Job, JobSettings, JobState, PreviewResult, ProbeEntry, QueueStatus } from "./types";
 import { version as appVersion } from "../../src-tauri/tauri.conf.json";
 
@@ -21,7 +21,7 @@ const settings = (): JobSettings => ({
     level: 50,
     rate: { kind: "level" },
     speed: "balanced",
-    transforms: { rife: false, crop: null, scale: null, rotate: null, fps: null },
+    transforms: { rife: false, rifeFps: "60", crop: null, scale: null, rotate: null, fps: null },
     allowBitDepthReduction: false,
     allowChromaSubsampling: false,
     hwDecode: true,
@@ -120,7 +120,7 @@ const status = (): QueueStatus => ({
 });
 
 // A slow, smooth tick so progress-bar motion can be judged in the preview.
-setInterval(() => {
+if (!new URLSearchParams(location.search).has("still")) setInterval(() => {
   const j = jobs[1];
   j.progress = j.progress >= 0.99 ? 0.05 : j.progress + 0.004;
   j.stats = { ...j.stats, outTime: j.progress * 252, etaSecs: Math.max(1, (1 - j.progress) * 150) };

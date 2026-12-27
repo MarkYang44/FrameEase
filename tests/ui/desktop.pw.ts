@@ -1,3 +1,4 @@
+import { loadSample } from "./sample";
 import { expect, test, type Page } from "@playwright/test";
 import type { useStore } from "../../src/lib/store";
 import type { MediaInfo } from "../../src/lib/types";
@@ -23,7 +24,7 @@ test("settings stays at the window bottom across views, sizes, and notifications
   await open(page);
   for (const [width, height] of [[1280, 820], [920, 620], [1440, 1000]]) {
     await page.setViewportSize({ width, height });
-    for (const view of [3, 4, 1, 2, 0]) {
+    for (const view of [3, 4, 5, 1, 2, 0]) {
       await page.locator(".nav__item").nth(view).click();
       await expect.poll(() => page.locator(".nav").evaluate((el) => el.getBoundingClientRect().bottom)).toBe(height);
       // The version label sits at the bottom edge, with Settings directly above it.
@@ -101,31 +102,8 @@ test("all inspector modes and preset menus fit in an English minimum-size window
 test("media details, trimming, and track tools use English after a file is loaded", async ({ page, context }) => {
   await open(page);
   await language(page, "en");
-  const media: MediaInfo = {
-    path: "/samples/input.mp4", size: 123456, formatName: "mov,mp4", formatLongName: "MP4",
-    duration: 30, startTime: 0, bitRate: 1000000, attachments: 0, dataStreams: 0, chapters: 1, tags: {},
-    video: [{
-      index: 0, codec: "h264", codecLong: "H.264", profile: "High", level: 41,
-      width: 1920, height: 1080, sar: "1:1", dar: "16:9", pixFmt: "yuv420p", bitDepth: 8,
-      chroma: "420", alpha: false, rgb: false, colorRange: "tv", colorSpace: "bt709",
-      colorTransfer: "bt709", colorPrimaries: "bt709", hdr: "sdr", masteringDisplay: null,
-      contentLight: null, dolbyVision: null, rotation: 0, rFrameRate: null, avgFrameRate: null,
-      fps: 30, vfr: false, fieldOrder: "progressive", interlaced: false, nbFrames: 900,
-      duration: 30, bitRate: 800000, attachedPic: false, default: true, language: null, title: null,
-    }],
-    audio: [{ index: 1, codec: "aac", codecLong: "AAC", profile: "LC", channels: 2,
-      channelLayout: "stereo", sampleRate: 48000, sampleFmt: "fltp", bitRate: 192000,
-      duration: 30, language: "eng", title: "Studio voice", default: true }],
-    subtitles: [{ index: 2, codec: "mov_text", language: "eng", title: "Captions", default: true, forced: false, bitmap: false }],
-  };
-  await page.evaluate(async (media) => {
-    const url = performance.getEntriesByType("resource").map((r) => r.name).find((url) => new URL(url).pathname === "/src/lib/api.ts");
-    const { api } = await import(url!);
-    api.probeFiles = async (paths: string[]) => paths.map((path) => ({ path, info: { ...media, path }, error: null }));
-    api.keyframes = async () => [0, 10, 20];
-    api.extractFrame = async () => "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
-  }, media);
-  for (const view of [1, 2, 3]) {
+  await loadSample(page);
+  for (const view of [1, 2, 4]) {
     await page.locator(".nav__item").nth(view).click();
     await page.evaluate(() => window.__fe.getState().dropHandler?.(["/samples/input.mp4"]));
     await expect(page.locator(".page__inner")).toContainText("input.mp4");
@@ -174,11 +152,74 @@ test("RIFE is opt-in, locks the frame rate and turns off for copy mode", async (
   const fps = page.locator('select').filter({ has: page.locator('option[value="60"]') });
   await expect(fps).toBeDisabled();
   await expect(fps).toHaveValue("60");
+  await page.getByRole("radio", { name: "30 fps" }).click();
+  await expect(fps).toHaveValue("30");
+  await expect(page.locator(".summary")).toContainText("RIFE 30 fps");
   await language(page, "en");
   await page.locator(".nav__item").first().click();
   await expect(page.getByRole("checkbox", { name: /RIFE AI interpolation/ })).toBeChecked();
+  await expect(page.getByRole("radio", { name: "30 fps" })).toBeChecked();
   await page.evaluate(() => window.__fe.getState().setConfig((c) => { c.locale = "zh-CN"; }));
   await page.getByText("流复制", { exact: true }).first().click();
   await expect(ai).toHaveCount(0);
   expect(await page.evaluate(() => window.__fe.getState().settings!.video.transforms.rife)).toBe(false);
+});
+
+test("audio compression stages tracks, skips silent inputs and queues the requested bitrate", async ({ page }) => {
+  await open(page);
+  await page.setViewportSize({ width: 920, height: 620 });
+  await page.getByTitle("音频", { exact: true }).click();
+  await expect(page.getByRole("heading", { name: "音频压缩" })).toBeVisible();
+  await page.evaluate(async () => {
+    const url = performance.getEntriesByType("resource").map(r => r.name).find(u => new URL(u).pathname === "/src/lib/api.ts");
+    const { api } = await import(url!);
+    const a = { codec: "aac", duration: 10, channels: 2, bitRate: 192000 };
+    api.probeFiles = async (paths: string[]) => paths.map((path, i) => ({
+      path, info: { path, duration: 10, size: 500000, audio: i === 2 ? [] : [{ ...a, index: 1 }, { ...a, index: 2, channels: 6 }] },
+    }));
+    api.enqueue = async (specs: unknown[]) => { sessionStorage.setItem("audio-jobs", JSON.stringify(specs)); return []; };
+    window.__fe.getState().dropHandler?.(["/samples/a.wav", "/samples/b.mkv", "/samples/c.mp4"]);
+  });
+  await expect(page.locator(".audio-file")).toHaveCount(3);
+  await language(page, "en");
+  await page.getByTitle("Audio", { exact: true }).click();
+  await expect(page.locator(".audio-file").last()).toContainText("No audio tracks");
+  await page.locator(".audio-file select").first().selectOption("2");
+  await expect(page.getByText(/mixed down to stereo/)).toBeVisible();
+  await page.getByRole("radio", { name: "MP3" }).click();
+  await page.getByRole("combobox", { name: "Bitrate" }).selectOption("96");
+  await expect(page.locator(".page")).toHaveJSProperty("scrollLeft", 0);
+  await page.getByRole("button", { name: "Add to queue (2)" }).click();
+  await expect(page.locator(".audio-file")).toHaveCount(1);
+  const jobs = await page.evaluate(() => JSON.parse(sessionStorage.getItem("audio-jobs")!));
+  expect(jobs[0]).toMatchObject({ kind: "audio", streamIndex: 2, codec: "mp3", bitrateKbps: 96 });
+  expect(jobs[1].streamIndex).toBe(1);
+});
+
+test("compact panes keep the selected RIFE rate when switching panes and resizing", async ({ page }) => {
+  await open(page);
+  const panes = page.locator(".pane-switch button");
+  const inspector = page.locator(".inspector");
+  const work = page.locator(".work");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(work).toBeVisible();
+  await expect(inspector).toBeHidden();
+  await panes.last().click();
+  await inspector.getByRole("checkbox", { name: /RIFE/ }).check();
+  const thirty = inspector.getByRole("radio", { name: "30 fps" });
+  await thirty.click();
+  await panes.first().click();
+  await expect(inspector).toBeHidden();
+  await expect(work).toBeVisible();
+  await page.setViewportSize({ width: 768, height: 1024 });
+  await panes.last().focus();
+  await page.keyboard.press("Enter");
+  await expect(work).toBeHidden();
+  await expect(thirty).toBeChecked();
+  await page.setViewportSize({ width: 1280, height: 820 });
+  await expect(panes.first()).toBeHidden();
+  await expect(inspector).toBeVisible();
+  await expect(work).toBeVisible();
+  await expect(thirty).toBeChecked();
+  await expect(inspector.locator(".summary")).toContainText("RIFE 30 fps");
 });

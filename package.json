@@ -1,7 +1,7 @@
 {
   "name": "frameease",
   "private": true,
-  "version": "0.1.4",
+  "version": "0.1.5",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -18,7 +18,14 @@
     "core:test": "cargo test -p fe-core -- --test-threads=4",
     "media:gen": "bash scripts/gen-test-media.sh",
     "app:dev:bridge": "tauri dev --features dev-bridge",
-    "ffmpeg:bundle": "python3 scripts/bundle_ffmpeg_macos.py"
+    "ffmpeg:bundle": "python3 scripts/bundle_ffmpeg_macos.py",
+    "design:read": "node scripts/design.mjs read",
+    "design:sync": "node scripts/design.mjs sync",
+    "design:check": "node scripts/design.mjs check",
+    "design:baseline": "playwright test --config playwright.visual.config.ts --project=before",
+    "design:audit": "playwright test --config playwright.visual.config.ts --project=current",
+    "design:fix": "npm run design:sync && npm run design:check && npm run design:audit",
+    "design:verify": "npm run design:check && npm run typecheck && npm test && npm run build && npm run test:ui && npm run design:audit"
   },
   "dependencies": {
     "@tauri-apps/api": "~2.11.1",

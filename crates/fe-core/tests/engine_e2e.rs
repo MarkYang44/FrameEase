@@ -539,18 +539,21 @@ async fn rife_streams_sixty_fps_and_preserves_audio() {
         return;
     }
     let r = rig().await;
-    let spec = with(convert(media("rife.mp4"), VideoCodec::H264, VideoMode::Lossy, Container::Mp4, &r.out_dir()),
-        |s| s.video.transforms.rife = true);
-    let ids = r.engine.enqueue(vec![spec]);
-    let job = wait_terminal(&r.engine, &ids, T).await.remove(0);
-    let log = std::fs::read_to_string(r.data_dir().join("logs").join(format!("{}.log", job.id))).unwrap();
-    assert_eq!(job.state, JobState::Done, "{log}");
-    let inferred = log.split("inferred=").nth(1).and_then(|s| s.lines().next())
-        .and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0);
-    assert!(inferred > 0, "Expected interpolated frames in worker log: {log}");
-    let m = probe(job.output.as_ref().unwrap()).await;
-    assert_eq!(m.main_video().unwrap().fps, Some(60.0));
-    assert!(check_ok(&job, "streamCopy:1") && check_ok(&job, "decode") && check_ok(&job, "rifeFps"));
+    for rate in [RifeFps::Fps30, RifeFps::Fps60] {
+        let spec = with(convert(media("rife_low.mp4"), VideoCodec::H264, VideoMode::Lossy, Container::Mp4, &r.out_dir()),
+            |s| { s.video.transforms.rife = true; s.video.transforms.rife_fps = rate; });
+        let ids = r.engine.enqueue(vec![spec]);
+        let job = wait_terminal(&r.engine, &ids, T).await.remove(0);
+        let log = std::fs::read_to_string(r.data_dir().join("logs").join(format!("{}.log", job.id))).unwrap();
+        assert_eq!(job.state, JobState::Done, "{log}");
+        let inferred = log.split("inferred=").nth(1).and_then(|s| s.lines().next())
+            .and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0);
+        assert!(inferred > 0, "Expected interpolated frames in worker log: {log}");
+        let m = probe(job.output.as_ref().unwrap()).await;
+        assert_eq!(m.main_video().unwrap().fps, Some(f64::from(rate.value())));
+        assert!(check_ok(&job, "streamCopy:1") && check_ok(&job, "decode") && check_ok(&job, "rifeFps"));
+        assert!(check_ok(&job, "frameCount"));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -583,4 +586,36 @@ async fn rife_with_videotoolbox() {
     let job = wait_terminal(&r.engine, &ids, T).await.remove(0);
     assert_done(&job);
     assert!(check_ok(&job, "rifeFps") && check_ok(&job, "frameCount"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn audio_files_and_selected_video_tracks_are_encoded_and_verified() {
+    let r = rig().await;
+    let wav = r.dir.path().join("音频 sample.wav");
+    assert!(std::process::Command::new(ffmpeg().ffmpeg)
+        .args(["-v", "error", "-f", "lavfi", "-i", "sine=duration=3:sample_rate=48000", "-ac", "2"])
+        .arg(&wav).status().unwrap().success());
+    let original = std::fs::read(&wav).unwrap();
+    let make = |input, stream_index, codec| JobSpec::Audio(AudioSpec {
+        input, stream_index, codec, bitrate_kbps: 96, output: out(&r.out_dir()),
+    });
+    for codec in [AudioCodec::Aac, AudioCodec::Mp3, AudioCodec::Opus] {
+        let ids = r.engine.enqueue(vec![make(wav.clone(), 0, codec)]);
+        let job = wait_terminal(&r.engine, &ids, T).await.remove(0);
+        assert_done(&job);
+        assert!(check_ok(&job, "decode") && check_ok(&job, "duration"));
+        let m = probe(job.output.as_ref().unwrap()).await;
+        assert!(m.video.is_empty() && m.audio.len() == 1 && m.size < original.len() as u64);
+        assert_eq!(m.audio[0].codec, codec.probe_name());
+        assert_eq!(m.audio[0].channels, 2);
+    }
+    assert_eq!(std::fs::read(&wav).unwrap(), original);
+    let ids = r.engine.enqueue(vec![
+        make(media("multi_audio.mkv"), 2, AudioCodec::Aac),
+        make(media("no_audio.mp4"), 0, AudioCodec::Mp3),
+    ]);
+    let jobs = wait_terminal(&r.engine, &ids, T).await;
+    assert_done(&jobs[0]);
+    assert_eq!(jobs[1].error.as_ref().unwrap().notice.code, "audioTrackMissing");
+    assert!(part_files(r.dir.path()).is_empty());
 }

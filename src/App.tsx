@@ -1,9 +1,11 @@
 import { useEffect } from "react";
 import { Toaster } from "sonner";
-import { Film, Info, Layers, Scissors, Settings2, Wand2 } from "lucide-react";
+import appIcon from "../src-tauri/icons/64x64.png";
+import { Music, Film, Info, Layers, Scissors, Settings2, Wand2 } from "lucide-react";
 import { inTauri, onFileDrop, pickPaths, viaBridge, VIDEO_EXTENSIONS } from "./lib/api";
 import { t, useLocale } from "./lib/i18n";
 import { type View, useStore } from "./lib/store";
+import { AudioView, pickAudio, isAudioFile } from "./views/AudioView";
 import { ConvertView } from "./views/ConvertView";
 import { CloseDialog, SettingsView, SetupView } from "./views/SettingsView";
 import { InfoView, MuxView, TrimView } from "./views/Tools";
@@ -12,6 +14,7 @@ const NAV: { view: View; icon: typeof Film; key: string }[] = [
   { view: "convert", icon: Wand2, key: "nav.convert" },
   { view: "trim", icon: Scissors, key: "nav.trim" },
   { view: "mux", icon: Layers, key: "nav.mux" },
+  { view: "audio", icon: Music, key: "nav.audio" },
   { view: "info", icon: Info, key: "nav.info" },
 ];
 
@@ -21,16 +24,17 @@ function Nav() {
   const setView = useStore((st) => st.setView);
   const version = useStore((st) => st.app?.version);
   const item = (v: View, Icon: typeof Film, label: string, badge?: number) => (
-    <button key={v} type="button" className="nav__item" aria-current={view === v ? "page" : undefined} onClick={() => setView(v)} title={label}>
+    <button key={v} type="button" className="nav__item" aria-label={label} aria-current={view === v ? "page" : undefined} onClick={() => setView(v)} title={label}>
       <Icon size={19} strokeWidth={1.7} />
-      <span>{label}</span>
+      <span className="nav__label">{label}</span>
       {badge ? <span className="nav__badge">{badge}</span> : null}
     </button>
   );
   return (
     <nav className="nav" aria-label={t("nav.label")}>
       <div className="nav__brand" aria-hidden>
-        <Film size={19} />
+        <img src={appIcon} alt="" />
+        <span>FrameEase</span>
       </div>
       {NAV.map((n) => item(n.view, n.icon, t(n.key), n.view === "convert" ? running : undefined))}
       <div className="nav__spacer" />
@@ -64,7 +68,10 @@ export default function App() {
         useStore.setState({ dropActive: false });
         const st = useStore.getState();
         if (st.init.kind !== "ready") return;
-        if (st.dropHandler) st.dropHandler(paths);
+        if (st.view === "convert" && paths.length && paths.every(isAudioFile)) {
+          st.setView("audio");
+          useStore.setState({ pendingAudio: paths });
+        } else if (st.dropHandler) st.dropHandler(paths);
         else {
           if (st.view !== "convert") st.setView("convert");
           st.addPaths(paths);
@@ -81,6 +88,11 @@ export default function App() {
       const st = useStore.getState();
       if (e.key === "o" && st.init.kind === "ready") {
         e.preventDefault();
+        if (st.view === "audio") {
+          const paths = await pickAudio();
+          if (paths.length) st.dropHandler?.(paths);
+          return;
+        }
         const paths = await pickPaths(e.shiftKey ? { directory: true } : { multiple: true, filters: [{ name: t("common.video"), extensions: VIDEO_EXTENSIONS }] });
         st.setView("convert");
         st.addPaths(paths);
@@ -107,6 +119,8 @@ export default function App() {
             <SetupView />
           ) : view === "convert" ? (
             <ConvertView />
+          ) : view === "audio" ? (
+            <AudioView />
           ) : view === "trim" ? (
             <TrimView />
           ) : view === "mux" ? (
@@ -118,7 +132,7 @@ export default function App() {
           )}
         </main>
         <div className="drop-overlay" data-on={dropActive} aria-hidden>
-          {t("add.dropOverlay")}
+          {t(view === "audio" ? "ac.drop" : "add.dropOverlay")}
         </div>
         <CloseDialog />
       </div>
