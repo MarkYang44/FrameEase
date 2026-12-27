@@ -256,3 +256,48 @@ async fn videotoolbox_recommendation_can_be_applied_to_a_verified_job() {
     eprintln!("VideoToolbox {:?}, estimate {:?}, verified output {:?}", rec, r.est_full_bytes, j.output_size);
     rig.engine.shutdown().await;
 }
+
+#[tokio::test]
+async fn flac_samples_compare_identical_pcm_and_leave_no_files() {
+    let ff = ffmpeg();
+    let caps = capabilities().await;
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("采样 24 bit.wav");
+    let work = dir.path().join("preview");
+    std::fs::create_dir(&work).unwrap();
+    assert!(std::process::Command::new(&ff.ffmpeg)
+        .args(["-v", "error", "-f", "lavfi", "-i", "anoisesrc=d=48:s=24000:seed=221", "-c:a", "pcm_s24le"])
+        .arg(&input).status().unwrap().success());
+    let source = fe_core::media::probe(&ff.ffprobe, &input).await.unwrap();
+    let cancel = CancellationToken::new();
+    let mut progress = Vec::new();
+    let result = trial::flac(&ff, &caps, &source, 0, &work, &cancel, |n| progress.push(n)).await.unwrap();
+    assert_eq!(progress, [1, 2, 3]);
+    assert_eq!(result.segments, 10);
+    assert!((result.sample_secs - 30.0).abs() < 0.01);
+    assert_eq!(result.levels.len(), 3);
+    for (item, level) in result.levels.iter().zip([5, 8, 12]) {
+        assert_eq!(item.level, level);
+        assert!(item.encode_secs > 0.0);
+        assert!((item.est_full_bytes as f64 / source.size as f64 - 1.0).abs() < 0.06);
+    }
+    let mut unknown = source.clone();
+    unknown.duration = None;
+    unknown.audio[0].duration = None;
+    let error = trial::flac(&ff, &caps, &unknown, 0, &work, &cancel, |_| {}).await.unwrap_err();
+    assert!(matches!(error, TrialError::Rejected(n) if n.code == "audioDurationUnknown"));
+    let short = fe_core::media::probe(&ff.ffprobe, &media("pcm_audio.mov")).await.unwrap();
+    let track = short.audio[0].index;
+    let result = trial::flac(&ff, &caps, &short, track, &work, &cancel, |_| {}).await.unwrap();
+    assert_eq!(result.segments, 1);
+    assert!((result.sample_secs - 3.0).abs() < 0.05);
+    assert_eq!(result.levels[0].est_full_bytes, result.levels[0].bytes);
+    let mut incomplete = short.clone();
+    incomplete.audio[0].duration = Some(8.0);
+    let err = trial::flac(&ff, &caps, &incomplete, track, &work, &cancel, |_| {}).await.unwrap_err();
+    assert!(matches!(err, TrialError::Rejected(n) if n.code == "audioSampleShort"));
+    assert!(matches!(trial::flac(&ff, &caps, &short, 999, &work, &cancel, |_| {}).await, Err(TrialError::Rejected(_))));
+    let stop = trial::flac(&ff, &caps, &source, 0, &work, &cancel, |_| cancel.cancel()).await;
+    assert!(matches!(stop, Err(TrialError::Cancelled)));
+    assert_eq!(work.read_dir().unwrap().count(), 0);
+}

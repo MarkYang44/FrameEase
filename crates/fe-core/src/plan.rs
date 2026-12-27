@@ -189,7 +189,7 @@ fn clock(t: f64) -> String {
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
 }
 
-fn head() -> Vec<String> {
+pub(crate) fn head() -> Vec<String> {
     strs(&["-hide_banner", "-nostdin", "-n", "-loglevel", "level+warning", "-progress", "pipe:1", "-nostats", "-stats_period", "0.5"])
 }
 
@@ -1394,13 +1394,32 @@ pub fn stream_kind(media: &MediaInfo, index: u32) -> Option<(&'static str, Strin
     media.subtitles.iter().find(|s| s.index == index).map(|s| ("subtitle", s.codec.clone()))
 }
 
+pub(crate) fn check_audio(track: &crate::media::AudioStream, codec: AudioCodec, caps: &Capabilities) -> Result<(), Notice> {
+    if codec.is_lossless() {
+        // The normal FLAC and Apple Lossless encoders quantize floats and 32-bit integers.
+        let fmt = track.sample_fmt.as_deref().unwrap_or_default().trim_end_matches('p');
+        let bits = track.bits_per_sample.filter(|n| *n > 0).unwrap_or(if fmt == "s32" { 32 } else { 0 });
+        if matches!(fmt, "dbl" | "s64") || bits > 32 {
+            return Err(Notice::new("audioPrecisionUnsupported"));
+        }
+        if codec != AudioCodec::Wavpack && (fmt == "flt" || bits > 24 || track.channels > 8) {
+            return Err(Notice::new("audioNeedsWavPack"));
+        }
+    }
+    let encoder = codec.encoder();
+    if !caps.has_audio_encoder(encoder) {
+        return Err(Notice::new("audioEncoderUnavailable").with("codec", encoder));
+    }
+    Ok(())
+}
+
 /// Standalone audio export. Map only the selected stream, excluding cover art.
 pub fn plan_audio_file(spec: &AudioSpec, media: &MediaInfo, env: &PlanEnv) -> Result<EncodePlan, Notice> {
     let track = media.audio.iter().find(|a| a.index == spec.stream_index)
         .ok_or_else(|| Notice::new("audioTrackMissing"))?;
     let kbps = spec.bitrate_kbps;
     let lossless = spec.codec.is_lossless();
-    if !lossless && !matches!(kbps, 64 | 96 | 128 | 160 | 192 | 256 | 320) {
+    if spec.min_savings.is_some_and(|n| n > 99) || !lossless && !matches!(kbps, 64 | 96 | 128 | 160 | 192 | 256 | 320) {
         return Err(Notice::new("audioSettingsInvalid"));
     }
     if let Some(level) = spec.flac_level
@@ -1408,20 +1427,8 @@ pub fn plan_audio_file(spec: &AudioSpec, media: &MediaInfo, env: &PlanEnv) -> Re
     {
         return Err(Notice::new("audioSettingsInvalid"));
     }
-    if lossless {
-        // The normal FLAC and Apple Lossless encoders quantize floats and 32-bit integers.
-        let fmt = track.sample_fmt.as_deref().unwrap_or_default().trim_end_matches('p');
-        if matches!(fmt, "dbl" | "s64") || track.bits_per_sample.is_some_and(|n| n > 32) {
-            return Err(Notice::new("audioPrecisionUnsupported"));
-        }
-        if spec.codec != AudioCodec::Wavpack && (fmt == "flt" || track.bits_per_sample.is_some_and(|n| n > 24) || track.channels > 8) {
-            return Err(Notice::new("audioNeedsWavPack"));
-        }
-    }
+    check_audio(track, spec.codec, env.caps)?;
     let encoder = spec.codec.encoder();
-    if !env.caps.has_audio_encoder(encoder) {
-        return Err(Notice::new("audioEncoderUnavailable").with("codec", encoder));
-    }
     let mut args = head();
     args.extend(["-xerror".into(), "-i".into(), ff_path(&media.path), "-map".into(), format!("0:{}", track.index)]);
     args.extend(strs(&["-vn", "-sn", "-dn", "-map_chapters", "-1", "-c:a", encoder]));
@@ -1488,6 +1495,9 @@ pub fn plan_extract(spec: &ExtractSpec, media: &MediaInfo, env: &PlanEnv) -> Res
     match conv {
         Some(c) => a.extend(["-c:s".into(), c.into()]),
         None => a.extend(strs(&["-c", "copy"])),
+    }
+    if spec.audio_workspace && !spec.output.keep_metadata {
+        a.extend(strs(&["-map_metadata", "-1", "-map_chapters", "-1"]));
     }
     if kind == "video" && codec == "hevc" && ext == "mp4" {
         a.extend(strs(&["-tag:v", "hvc1"]));
@@ -1866,6 +1876,16 @@ mod tests {
     }
 
     #[test]
+    fn unknown_integer_precision_must_not_be_truncated_to_flac() {
+        let mut track = media("pcm_audio").audio.remove(0);
+        track.sample_fmt = Some("s32p".into());
+        track.bits_per_sample = None;
+        assert_eq!(check_audio(&track, AudioCodec::Flac, &caps()).unwrap_err().code, "audioNeedsWavPack");
+        track.bits_per_sample = Some(24);
+        assert!(check_audio(&track, AudioCodec::Flac, &caps()).is_ok());
+    }
+
+    #[test]
     fn flac_levels_are_explicit_validated_and_optional_for_old_jobs() {
         let m = media("pcm_audio");
         let c = caps();
@@ -1900,6 +1920,9 @@ mod tests {
         spec.flac_level = Some(8);
         assert_eq!(plan_audio_file(&spec, &m, &env).unwrap_err().code, "audioSettingsInvalid");
         spec.flac_level = None;
+        spec.min_savings = Some(100);
+        assert_eq!(plan_audio_file(&spec, &m, &env).unwrap_err().code, "audioSettingsInvalid");
+        spec.min_savings = Some(0);
         let aac = args(&plan_audio_file(&spec, &m, &env).unwrap());
         assert!(has(&aac, &["-b:a", "128k"]) && !has(&aac, &["-compression_level"]));
     }
@@ -1936,7 +1959,7 @@ mod tests {
         let m = media("multi_audio");
         let c = caps();
         let env = PlanEnv { caps: &c, threads: 2, temp_output: Path::new("/o/a.ac3.fe-00000000.part"), work_dir: Path::new("/w"), keyframes: None };
-        let spec = ExtractSpec { input: m.path.clone(), stream_index: 2, output: OutputSettings::default() };
+        let spec = ExtractSpec { audio_workspace: false, input: m.path.clone(), stream_index: 2, output: OutputSettings::default() };
         let p = plan_extract(&spec, &m, &env).unwrap();
         let a = args(&p);
         assert!(has(&a, &["-map", "0:2"]) && has(&a, &["-c", "copy"]) && has(&a, &["-f", "ac3"]));

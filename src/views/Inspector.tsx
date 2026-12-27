@@ -1,3 +1,4 @@
+import { FolderOption, SavingsGuard } from "./OutputOptions";
 import { AudioLines, FileVideo2, FolderOpen, Gauge, Info, Ruler, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import { api, pickPaths, pickSavePath } from "../lib/api";
@@ -507,6 +508,7 @@ function OutputGroup() {
           <FolderOpen size={15} />
         </Button>
       </div>
+      {o.dir === "custom" && <FolderOption value={o.preserveFolders} onChange={on => update(x => { x.output.preserveFolders = on; })} />}
       <Field label={t("out.name")} hint={t("out.nameHint")}>
         <input className="input" value={o.nameTemplate} onChange={(e) => update((x) => void (x.output.nameTemplate = e.target.value))} spellCheck={false} />
       </Field>
@@ -524,19 +526,7 @@ function OutputGroup() {
           />
         </div>
       </div>
-      {savingsEligible(s) && (
-        <>
-          <Check checked={s.video.minSavings != null} onChange={(on) => update((x) => void (x.video.minSavings = on ? 10 : null))}>
-            {t("out.savings")}
-          </Check>
-          {s.video.minSavings != null && (
-            <Field label={t("out.minimum")} aside={<strong>{s.video.minSavings}%</strong>} hint={t("out.savingsHint")}>
-              <Slider label={t("out.minimum")} min={0} max={99} value={s.video.minSavings}
-                onChange={(min) => update((x) => void (x.video.minSavings = min))} />
-            </Field>
-          )}
-        </>
-      )}
+      {savingsEligible(s) && <SavingsGuard value={s.video.minSavings} onChange={min => update(x => { x.video.minSavings = min; })} />}
     </div>
   );
 }

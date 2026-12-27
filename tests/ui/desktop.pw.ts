@@ -1,4 +1,4 @@
-import { captureAudioJobs, loadSample, showRecoveryJobs, simulateMissedGoal, stagePcm, switchDropTarget } from "./sample";
+import { captureAudioJobs, loadSample, showRecoveryJobs, simulateMissedGoal, stageAlbum, stagePcm, switchDropTarget } from "./sample";
 import { expect, test, type Page } from "@playwright/test";
 import type { useStore } from "../../src/lib/store";
 import type { MediaInfo } from "../../src/lib/types";
@@ -182,7 +182,7 @@ test("audio compression stages tracks, skips silent inputs and queues the reques
     api.probeFiles = async (paths: string[]) => paths.map((path, i) => ({
       path, info: { path, duration: 10, size: 500000, audio: i === 2 ? [] : [{ ...a, index: 1 }, { ...a, index: 2, channels: 6 }] },
     }));
-    api.enqueue = async (specs: unknown[]) => { sessionStorage.setItem("audio-jobs", JSON.stringify(specs)); return []; };
+    api.enqueue = async (specs: unknown[]) => { sessionStorage.setItem("audio-jobs", JSON.stringify(specs)); return specs.map((_, i) => String(i)); };
     window.__fe.getState().dropHandler?.(["/samples/a.wav", "/samples/b.mkv", "/samples/c.mp4"]);
   });
   await expect(page.locator(".audio-file")).toHaveCount(3);
@@ -589,4 +589,118 @@ test("issue counters jump to the right row and follow each media queue", async (
   await nav.nth(1).click();
   await expect(page.locator('[data-issue="failed"]')).toHaveText("失败 1");
   await expect(page.locator('[data-issue="needsInput"]')).toHaveCount(0);
+});
+
+test("smart audio chooses per track and a FLAC trial can change all eligible levels", async ({ page }) => {
+  await open(page);
+  await language(page, "en");
+  await switchDropTarget(page, () => page.locator(".nav__item").nth(1).click());
+  await stageAlbum(page);
+  await page.getByRole("radio", {name:"Smart"}).click();
+  await page.getByRole("checkbox", {name:"Preserve folder structure"}).check();
+  const rows = page.locator(".audio-file");
+  await expect(rows).toHaveCount(5);
+  await expect(rows.nth(0)).toContainText("Album/Disc 1");
+  await expect(rows.nth(1)).toContainText("FLAC");
+  await expect(rows.nth(2)).toContainText("WavPack");
+  await expect(rows.nth(3)).toContainText("Keep original");
+  await expect(rows.nth(4)).toContainText("Copy track");
+  const min = page.getByRole("slider", {name:"Minimum savings"});
+  await expect(min).toHaveValue("0");
+  await min.fill("5");
+  await page.getByRole("button", {name:"FLAC trial"}).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", {name:"Run trial"}).click();
+  await expect(dialog.locator("tbody tr")).toHaveCount(3);
+  await dialog.getByRole("combobox").selectOption({index:2});
+  await expect(dialog.locator("tbody tr").first()).toContainText("larger");
+  await dialog.locator('[data-value="12"]').click();
+  await dialog.getByRole("button", {name:"Apply Level 12"}).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.locator(".summary")).toContainText("Level 12");
+  await page.evaluate(async () => {
+    const url = performance.getEntriesByType("resource").map(r => r.name).find(u => new URL(u).pathname === "/src/lib/api.ts");
+    const { api } = await import(url!);
+    api.enqueue = async (specs: unknown[], unique: boolean) => {
+      sessionStorage.setItem("album", JSON.stringify({specs, unique}));
+      return unique ? ["a", null, "b", "c"] : ["d"];
+    };
+  });
+  await page.locator(".start-bar button").click();
+  await expect(page.getByText(/Skipped identical tasks/)).toBeVisible();
+  const {specs, unique} = await page.evaluate(() => JSON.parse(sessionStorage.getItem("album")!));
+  expect(unique).toBe(true);
+  expect(specs).toHaveLength(4);
+  expect(specs[0]).toMatchObject({codec:"flac", flacLevel:12, minSavings:5, output:{relativeDir:"Album/Disc 1"}});
+  expect(specs[1]).toMatchObject({codec:"flac", flacLevel:12});
+  expect(specs[2]).toMatchObject({codec:"wavpack"});
+  expect(specs[2]).not.toHaveProperty("flacLevel");
+  expect(specs[3]).toMatchObject({kind:"extract", streamIndex:1, audioWorkspace:true});
+  expect(specs[3]).not.toHaveProperty("minSavings");
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("Studio.m4a");
+  await page.getByRole("checkbox", {name:"Skip duplicates"}).uncheck();
+  await page.locator(".start-bar button").click();
+  await expect(rows).toHaveCount(0);
+  const redo = await page.evaluate(() => JSON.parse(sessionStorage.getItem("album")!));
+  expect(redo).toEqual({specs:[specs[1]], unique:false});
+});
+
+test("audio preferences survive a fresh bootstrap and explicit protection opt-out", async ({ page }) => {
+  await open(page);
+  await language(page, "en");
+  await switchDropTarget(page, () => page.locator(".nav__item").nth(1).click());
+  await page.evaluate(async () => {
+    const url = performance.getEntriesByType("resource").map(r => r.name).find(u => new URL(u).pathname === "/src/lib/api.ts");
+    const { api } = await import(url!);
+    const bootstrap = api.bootstrap;
+    api.configSet = async (c: unknown) => sessionStorage.setItem("profile", JSON.stringify(c));
+    api.bootstrap = async () => ({...await bootstrap(), config:JSON.parse(sessionStorage.getItem("profile")!)});
+  });
+  await stageAlbum(page);
+  await page.getByRole("radio", {name:"Smart"}).click();
+  await page.getByRole("radio", {name:/Max.*12/}).click();
+  await page.getByRole("checkbox", {name:"Preserve folder structure"}).check();
+  const guard = page.getByRole("checkbox", {name:/Keep only outputs/});
+  await guard.uncheck();
+  await page.evaluate(async () => {
+    const store = window.__fe;
+    store.setState({ config: null });
+    await store.getState().boot();
+  });
+  await expect(page.locator(".summary")).toContainText("Level 12");
+  await expect(page.locator(".summary")).toContainText("/samples/Exports");
+  await expect(page.getByRole("checkbox", {name:"Preserve folder structure"})).toBeChecked();
+  await expect(guard).not.toBeChecked();
+  await page.getByRole("radio", {name:"Lossy", exact:true}).click();
+  await page.getByRole("radio", {name:"Smart"}).click();
+  await expect(guard).not.toBeChecked();
+});
+
+test("cancelled FLAC previews never apply settings and the keyboard cannot enqueue through a dialog", async ({ page }) => {
+  await open(page);
+  await switchDropTarget(page, () => page.locator(".nav__item").nth(1).click());
+  await stagePcm(page);
+  await page.evaluate(async () => {
+    const url = performance.getEntriesByType("resource").map(r => r.name).find(u => new URL(u).pathname === "/src/lib/api.ts");
+    const { api } = await import(url!);
+    let finish: () => void;
+    api.flacTrial = async (_p: string, _s: number, id: number) => new Promise(resolve => {
+      sessionStorage.setItem("started", String(id));
+      finish = () => resolve({levels:[]});
+    });
+    api.trialCancel = async (id: number) => { sessionStorage.setItem("stopped", String(id)); finish(); };
+  });
+  await page.getByRole("button", { name:"FLAC 试压" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name:"开始试压" }).click();
+  await page.keyboard.press("Control+Enter");
+  await dialog.getByRole("button", { name:"停止" }).click();
+  await expect(dialog.locator("table")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(page.locator(".audio-file")).toHaveCount(1);
+  const [start, stop] = await page.evaluate(() => ["started","stopped"].map(k => sessionStorage.getItem(k)));
+  expect(stop).toBeTruthy();
+  expect(stop).toBe(start);
 });

@@ -155,6 +155,7 @@ impl Engine {
             shutdown: CancellationToken::new(),
             preplan: Semaphore::new(2),
             selftest: tokio::sync::Mutex::new(()),
+            enqueue_lock: Mutex::new(()),
             save_lock: Mutex::new(()),
         });
         inner.save_now();
@@ -170,29 +171,47 @@ impl Engine {
 
     /// Queue jobs; each keeps its own settings snapshot.
     pub fn enqueue(&self, specs: Vec<JobSpec>) -> Vec<JobId> {
-        let mut ids = Vec::new();
+        self.enqueue_batch(specs, false).into_iter().flatten().collect()
+    }
+
+    /// One result per input. None means an equivalent task already exists.
+    /// A new level, track or destination is always an intentional new export.
+    pub fn enqueue_batch(&self, specs: Vec<JobSpec>, unique: bool) -> Vec<Option<JobId>> {
+        let _batch = lock(&self.inner.enqueue_lock);
+        let mut ids = Vec::with_capacity(specs.len());
         let mut created = Vec::new();
-        {
-            let mut st = self.inner.lock();
-            for mut spec in specs {
-                // Snapshot the default only at enqueue, never when restoring an old queue.
-                if let JobSpec::Audio(audio) = &mut spec && audio.codec == AudioCodec::Flac {
-                    audio.flac_level.get_or_insert(8);
+        // Snapshot only jobs for these inputs. File checks must not hold the queue lock.
+        let mut seen: HashMap<PathBuf, Vec<Job>> = HashMap::new();
+        if unique {
+            seen.extend(specs.iter().map(|s| (s.primary_input().clone(), Vec::new())));
+            for job in &self.inner.lock().jobs {
+                if let Some(list) = seen.get_mut(job.spec.primary_input()) {
+                    list.push(job.clone());
                 }
-                let id = uuid::Uuid::new_v4().to_string();
-                let job = Job::new(id.clone(), spec, now_ms());
-                created.push(job.clone());
-                st.jobs.push(job);
-                ids.push(id);
             }
         }
-        for j in &created {
-            self.inner.sink.job(j);
+        for mut spec in specs {
+            if let JobSpec::Audio(audio) = &mut spec && audio.codec == AudioCodec::Flac {
+                audio.flac_level.get_or_insert(8);
+            }
+            let matches = seen.get_mut(spec.primary_input());
+            if matches.as_ref().is_some_and(|jobs| jobs.iter().any(|j| j.spec == spec && j.reusable())) {
+                ids.push(None);
+                continue;
+            }
+            let job = Job::new(uuid::Uuid::new_v4().to_string(), spec, now_ms());
+            if let Some(list) = matches { list.push(job.clone()); }
+            ids.push(Some(job.id.clone()));
+            created.push(job);
         }
-        for id in &ids {
-            self.inner.preplan(id.clone());
+        if !created.is_empty() {
+            self.inner.lock().jobs.extend_from_slice(&created);
+            for job in created {
+                self.inner.sink.job(&job);
+                self.inner.preplan(job.id);
+            }
+            self.inner.changed();
         }
-        self.inner.changed();
         ids
     }
 
@@ -421,6 +440,7 @@ struct Inner {
     preplan: Semaphore,
     selftest: tokio::sync::Mutex<()>,
     /// Serialises queue saves so the newest snapshot is always the one written last.
+    enqueue_lock: Mutex<()>,
     save_lock: Mutex<()>,
 }
 
@@ -865,6 +885,8 @@ impl Inner {
         let work_dir = self.cfg.work_root.join(id);
         let _ = std::fs::create_dir_all(&work_dir);
         let started = Instant::now();
+        let stamp = file_stamp(job.spec.primary_input());
+        self.update(id, false, |j| j.input_stamp = stamp);
         let result = match &job.spec {
             JobSpec::Convert { input, settings } => self.run_convert(id, input, settings, run, &work_dir, &log).await,
             JobSpec::Audio(a) => self.run_audio(id, a, run, &work_dir, &log).await,
@@ -1058,7 +1080,8 @@ impl Inner {
             j.planned_output = Some(desired.to_path_buf());
         });
         let out_dir = desired.parent().unwrap_or(Path::new(".")).to_path_buf();
-        if let Err(e) = std::fs::create_dir_all(&out_dir) {
+        let job = self.job(id).ok_or(Fail::Stopped)?;
+        if let Err(e) = fsx::create_output_dir(job.spec.output_settings(), &out_dir) {
             return Err(Fail::Error(Notice::new("outputDirFailed").with("dir", out_dir.display()).with("reason", e), JobState::Probing, None));
         }
         if let Some(free) = fsx::available_space(&out_dir)
@@ -1175,11 +1198,13 @@ impl Inner {
         }
         self.update(id, false, |j| j.verify = Some(report));
         self.check_stop(run)?;
-        if let Some(Job { spec: JobSpec::Convert { settings, .. }, .. }) = self.job(id)
-            && settings.video.mode == VideoMode::Lossy && !settings.video.transforms.rife
-            && settings.trim.is_none() && media.readable_until.is_none()
-            && let Some(min) = settings.video.min_savings.map(|n| n.min(99))
-        {
+        let threshold = match job.spec {
+            JobSpec::Convert { settings, .. } if settings.video.mode == VideoMode::Lossy
+                && !settings.video.transforms.rife && settings.trim.is_none() => settings.video.min_savings,
+            JobSpec::Audio(a) if media.single_audio() => a.min_savings,
+            _ => None,
+        };
+        if let Some(min) = threshold.filter(|_| media.readable_until.is_none()) {
             let bytes = std::fs::metadata(temp)
                 .map_err(|e| Fail::Error(Notice::new("commitFailed").with("reason", e), JobState::Verifying, None))?.len();
             if below_savings(media.size, bytes, min) {
@@ -1266,10 +1291,12 @@ impl Inner {
         }
         match result {
             Ok(path) => {
-                let size = std::fs::metadata(&path).map(|m| m.len()).ok();
+                let stamp = file_stamp(&path);
+                let size = stamp.map(|s| s.0).or_else(|| path.metadata().ok().map(|m| m.len()));
                 self.update(id, true, |j| {
                     let _ = j.transition(JobState::Done);
                     j.output = Some(path.clone());
+                    j.output_stamp = stamp;
                     j.output_size = size;
                     j.progress = 1.0;
                     j.temp_files.clear();

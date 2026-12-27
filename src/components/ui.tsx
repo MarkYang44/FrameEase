@@ -469,7 +469,7 @@ export function Dialog({
     };
   }, [mounted]);
   if (!mounted) return null;
-  return (
+  return createPortal(
     <dialog
       ref={ref}
       className="backdrop"
@@ -500,7 +500,8 @@ export function Dialog({
         <h2 id={titleId} className="dialog__title">{title}</h2>
         {children}
       </div>
-    </dialog>
+    </dialog>,
+    document.body,
   );
 }
 

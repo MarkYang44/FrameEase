@@ -9,6 +9,7 @@ import type {
   Capabilities,
   Concurrency,
   EncoderChoice,
+  FlacTrial,
   JobSettings,
   JobSpec,
   ManifestStatus,
@@ -24,7 +25,7 @@ import type {
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 /** Dev only: `?bridge` drives the real backend of a debug build over 127.0.0.1 (see devbridge.rs). */
-export const viaBridge = !inTauri && typeof location !== "undefined" && new URLSearchParams(location.search).has("bridge");
+export const viaBridge = import.meta.env.DEV && !inTauri && typeof location !== "undefined" && new URLSearchParams(location.search).has("bridge");
 const BRIDGE = "http://127.0.0.1:1430";
 
 const bridgeListeners = new Map<string, Set<(p: unknown) => void>>();
@@ -84,17 +85,20 @@ export function on<T>(event: string, cb: (payload: T) => void): Promise<() => vo
 
 export const fileSrc = (path: string) => (inTauri ? convertFileSrc(path) : viaBridge ? `${BRIDGE}/file?path=${encodeURIComponent(path)}` : path);
 
+let trialId = 0;
+export const nextTrialId = () => ++trialId;
+
 export const api = {
   bootstrap: () => call<Bootstrap>("bootstrap"),
   setFfmpegDir: (dir: string | null) => call<string>("set_ffmpeg_dir", { dir }),
   redetectCaps: () => call<Capabilities>("redetect_caps"),
   describeSettings: (settings: JobSettings) => call<EncoderChoice>("describe_settings", { settings }),
   probeFiles: (paths: string[]) => call<ProbeEntry[]>("probe_files", { paths }),
-  scanInputs: (paths: string[], recursive: boolean, includeAudio = false, outputDir: string | null = null) =>
-    call<ScanResult>("scan_inputs", { paths, recursive, includeAudio, outputDir }),
+  scanInputs: (paths: string[], recursive: boolean, includeAudio = false, outputDir: string | null = null, staged?: string[]) =>
+    call<ScanResult>("scan_inputs", { paths, recursive, includeAudio, outputDir, staged }),
   planPreview: (items: { path: string; settings: JobSettings }[]) => call<PreviewResult[]>("plan_preview", { items }),
   applyFix: (settings: JobSettings, fix: string) => call<JobSettings>("settings_apply_fix", { settings, fix }),
-  enqueue: (specs: JobSpec[]) => call<string[]>("enqueue", { specs }),
+  enqueue: (specs: JobSpec[], unique = false) => call<(string | null)[]>("enqueue", { specs, unique }),
   queueSnapshot: () => call<{ jobs: Job[]; status: QueueStatus }>("queue_snapshot"),
   setPaused: (paused: boolean) => call<void>("queue_set_paused", { paused }),
   cancel: (id: string) => call<boolean>("queue_cancel", { id }),
@@ -115,6 +119,8 @@ export const api = {
   presetDelete: (id: string) => call<void>("preset_delete", { id }),
   presetExport: (id: string, path: string) => call<void>("preset_export", { id, path }),
   presetImport: (path: string) => call<Preset>("preset_import", { path, defaultName: t("preset.importDefault") }),
+  flacTrial: (path: string, streamIndex: number, requestId: number) =>
+    call<FlacTrial>("flac_trial", { path, streamIndex, requestId }),
   trialRun: (args: { path: string; settings: JobSettings; start: number; duration: number; metrics: boolean; mode: TrialMode; requestId: number }) =>
     call<TrialResult>("trial_run", { args }),
   trialCancel: (requestId: number) => call<void>("trial_cancel", { requestId }),

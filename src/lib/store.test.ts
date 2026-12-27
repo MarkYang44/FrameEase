@@ -40,6 +40,22 @@ it("does not double submit or remove a newly re-added copy of the same path", as
   expect(useStore.getState().staged[0]).toBe(replacement);
 });
 
+it("preserves each input folder and leaves duplicates staged for an explicit retry", async () => {
+  const a = { ...ready("a.mp4"), folder: "album/disc 1" };
+  const b = { ...ready("b.mp4"), folder: "album/disc 2" };
+  const output = { dir: "custom", customDir: "/out", preserveFolders: true } as JobSettings["output"];
+  useStore.setState({ settings: { ...settings, output }, staged: [a, b] });
+  const enqueue = vi.spyOn(api, "enqueue").mockResolvedValue(["first", null]);
+  await useStore.getState().startStaged();
+  expect(enqueue.mock.calls[0][1]).toBe(true);
+  expect(enqueue.mock.calls[0][0]).toMatchObject([
+    { settings: { output: { relativeDir: a.folder } } },
+    { settings: { output: { relativeDir: b.folder } } },
+  ]);
+  expect(output.relativeDir).toBeUndefined();
+  expect(useStore.getState().staged).toEqual([b]);
+});
+
 it("releases a failed submission for retry and never resumes a paused queue", async () => {
   const a = ready("a.mp4");
   useStore.setState({ settings, staged: [a], status: { paused: true, recovered: 1 } as QueueStatus });

@@ -83,6 +83,7 @@ if sys.platform == "darwin":
          "ncnn.framework/ncnn", "glslang.framework/glslang", "openmp.framework/openmp",
          "MoltenVK/MoltenVK/static/MoltenVK.xcframework/macos-arm64_x86_64/libMoltenVK.a",
          *[arg for name in frameworks for arg in ("-framework", name)], "-o", exe], check=True)
+    run(["strip", "-x", exe], check=True)
     run(["codesign", "--force", "-s", "-", exe], check=True)
 elif sys.platform == "win32":
     # Use x64 Native Tools for VS 2022. This version of ncnn dynamically loads Vulkan.
@@ -98,9 +99,12 @@ elif sys.platform == "win32":
          "/I", "src", native / "stream.cpp", "inference.cpp", "warp.cpp", *sorted((sdk / "lib").glob("*.lib")),
          "/link", "/OUT:" + str(exe)], check=True)
     redist = Path(os.environ["VCToolsRedistDir"]) / "x64"
-    for folder in ("Microsoft.VC143.CRT", "Microsoft.VC143.OpenMP"):
-        for dll in (redist / folder).glob("*.dll"):
-            shutil.copy2(dll, out)
+    # The VC toolset number changes with the runner. Include only the worker's imports.
+    for name in ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll", "vcomp140.dll"):
+        dll = next(redist.glob(f"Microsoft.VC*.*/{name}"), None)
+        if not dll:
+            raise FileNotFoundError(f"Missing {name} under {redist}")
+        shutil.copy2(dll, out)
 else:
     raise SystemExit("RIFE packaging supports macOS and Windows")
 print(exe)

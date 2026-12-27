@@ -1398,3 +1398,14 @@ textarea {
 .encoder-list td:first-child { white-space: nowrap; }
 .drop .check { justify-content: center; margin-top: var(--space-12); }
 .drop > div > svg { color: var(--accent); }
+
+.import-options { justify-content: center; gap: 0 var(--space-16); }
+.batch-progress { margin-bottom: var(--space-12); }
+.batch-progress .stats { margin: 0 0 var(--space-6); }
+.batch-progress .timeline__track { position: relative; top: 0; }
+.flac-trial { display: grid; gap: var(--space-12); grid-template-columns: var(--grid-main); }
+.flac-trial .select { width: 100%; min-width: 0; }
+.flac-trial .table tr > :last-child { text-align: right; padding-right: 0; }
+.flac-trial th, .flac-trial td:nth-child(2) { white-space: nowrap; }
+.flac-trial td { vertical-align: middle; }
+.flac-trial .muted { margin: 0; }

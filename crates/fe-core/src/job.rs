@@ -201,6 +201,10 @@ pub struct Job {
     pub planned_output: Option<PathBuf>,
     pub output: Option<PathBuf>,
     pub output_size: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_stamp: Option<FileStamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_stamp: Option<FileStamp>,
     /// Temp files this job created and owns. Only these are ever deleted.
     pub temp_files: Vec<PathBuf>,
     pub issues: Vec<Issue>,
@@ -225,7 +229,28 @@ pub struct Job {
     pub pid: Option<u32>,
 }
 
+pub type FileStamp = (u64, std::time::SystemTime);
+
+pub fn file_stamp(path: &std::path::Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?;
+    modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some((meta.len(), modified))
+}
+
 impl Job {
+    pub(crate) fn reusable(&self) -> bool {
+        if !self.state.is_terminal() { return true; }
+        if matches!(self.spec, JobSpec::Mux(_))
+            || matches!(&self.spec, JobSpec::Convert { settings, .. } if !settings.subtitles.external.is_empty()) {
+            return false;
+        }
+        self.state == JobState::Done
+            && self.verify.as_ref().is_some_and(|v| v.ok)
+            && self.input_stamp.is_some() && self.input_stamp == file_stamp(self.spec.primary_input())
+            && self.output_stamp.is_some() && self.output_stamp == self.output.as_deref().and_then(file_stamp)
+    }
+
     pub fn new(id: JobId, spec: JobSpec, now_ms: i64) -> Self {
         let name = spec
             .primary_input()
@@ -244,6 +269,8 @@ impl Job {
             planned_output: None,
             output: None,
             output_size: None,
+            input_stamp: None,
+            output_stamp: None,
             temp_files: Vec::new(),
             issues: Vec::new(),
             warnings: Vec::new(),

@@ -5,7 +5,9 @@
 
 use crate::fsx;
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hasher};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 pub const VIDEO_EXTS: &[&str] = &[
@@ -15,7 +17,7 @@ pub const VIDEO_EXTS: &[&str] = &[
 ];
 
 pub const AUDIO_EXTS: &[&str] = &[
-    "wav", "flac", "aif", "aiff", "mp3", "m4a", "aac", "opus", "ogg", "oga", "wma", "mka", "alac", "caf", "ac3", "amr", "wv",
+    "wav", "flac", "aif", "aiff", "mp3", "m4a", "aac", "opus", "ogg", "oga", "wma", "mka", "alac", "caf", "ac3", "amr", "wv", "ape", "tta", "tak",
 ];
 
 #[derive(Debug, Clone, Default)]
@@ -33,10 +35,70 @@ pub struct ScanOptions {
 #[serde(rename_all = "camelCase")]
 pub struct ScanResult {
     pub files: Vec<PathBuf>,
+    pub folders: HashMap<PathBuf, PathBuf>,
+    pub skipped_duplicates: usize,
     pub skipped_temp: usize,
     pub skipped_output_dirs: usize,
     pub skipped_non_video: usize,
     pub errors: Vec<String>,
+}
+
+impl ScanResult {
+    /// First group by size, then compare a block away from common media headers.
+    /// Only an exact match can skip an input. Read errors always keep the file.
+    pub fn deduplicate(&mut self, staged: &[PathBuf]) {
+        let mut groups: HashMap<u64, Vec<_>> = HashMap::new();
+        for (files, existing) in [(staged, true), (self.files.as_slice(), false)] {
+            for path in files {
+                if let Ok(meta) = path.metadata() && meta.is_file() {
+                    groups.entry(meta.len()).or_default().push((path, existing));
+                }
+            }
+        }
+        let mut skipped = HashSet::new();
+        for (size, group) in groups {
+            if group.len() < 2 || group.iter().all(|(_, existing)| *existing) { continue; }
+            let mut candidates: HashMap<u64, Vec<&Path>> = HashMap::new();
+            for (path, existing) in group {
+                let Ok(key) = sample_key(path, size) else { continue };
+                let bucket = candidates.entry(key).or_default();
+                if !existing && bucket.iter().any(|p| *p == path || identical(p, path, size).unwrap_or(false)) {
+                    skipped.insert(path.clone());
+                    self.folders.remove(path);
+                } else {
+                    bucket.push(path);
+                }
+            }
+        }
+        self.skipped_duplicates += skipped.len();
+        self.files.retain(|p| !skipped.contains(p));
+    }
+}
+
+fn sample_key(path: &Path, size: u64) -> io::Result<u64> {
+    let mut file = std::fs::File::open(path)?;
+    let mut block = [0; 8192];
+    let len = size.min(block.len() as u64);
+    file.seek(SeekFrom::Start((size - len) / 2))?;
+    let sample = &mut block[..len as usize];
+    file.read_exact(sample)?;
+    let mut key = DefaultHasher::new();
+    key.write(sample);
+    Ok(key.finish())
+}
+
+fn identical(a: &Path, b: &Path, mut size: u64) -> io::Result<bool> {
+    if same_file::is_same_file(a, b)? { return Ok(true); }
+    let (mut a, mut b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
+    let (mut x, mut y) = ([0; 32768], [0; 32768]);
+    while size > 0 {
+        let len = size.min(x.len() as u64) as usize;
+        a.read_exact(&mut x[..len])?;
+        b.read_exact(&mut y[..len])?;
+        if x[..len] != y[..len] { return Ok(false); }
+        size -= len as u64;
+    }
+    Ok(a.read(&mut x)? == 0 && b.read(&mut y)? == 0)
 }
 
 pub fn is_video_ext(path: &Path) -> bool {
@@ -88,7 +150,7 @@ pub fn scan_inputs(paths: &[PathBuf], opts: &ScanOptions) -> ScanResult {
     let mut seen = HashSet::new();
     for p in paths {
         match std::fs::metadata(p) {
-            Ok(m) if m.is_dir() => scan_dir(p, opts, &mut res, &mut seen),
+            Ok(m) if m.is_dir() => scan_dir(p, p, opts, &mut res, &mut seen),
             Ok(_) => {
                 // Explicit picks are honoured whatever the extension (probing decides),
                 // except our own temp files.
@@ -108,6 +170,8 @@ fn push_unique(p: &Path, res: &mut ScanResult, seen: &mut HashSet<PathBuf>) {
     let key = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     if seen.insert(key) {
         res.files.push(p.to_path_buf());
+    } else {
+        res.skipped_duplicates += 1;
     }
 }
 
@@ -117,7 +181,7 @@ fn is_excluded_dir(dir: &Path, opts: &ScanOptions) -> bool {
 }
 
 /// Files of a folder first (natural order), then its subfolders.
-fn scan_dir(dir: &Path, opts: &ScanOptions, res: &mut ScanResult, seen: &mut HashSet<PathBuf>) {
+fn scan_dir(root: &Path, dir: &Path, opts: &ScanOptions, res: &mut ScanResult, seen: &mut HashSet<PathBuf>) {
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) => {
@@ -148,7 +212,14 @@ fn scan_dir(dir: &Path, opts: &ScanOptions, res: &mut ScanResult, seen: &mut Has
             res.skipped_temp += 1;
         } else if is_video_ext(&path) || (opts.include_audio && path.extension().and_then(|s| s.to_str())
             .is_some_and(|ext| AUDIO_EXTS.contains(&ext.to_ascii_lowercase().as_str()))) {
+            let before = res.files.len();
             push_unique(&path, res, seen);
+            if res.files.len() > before {
+                let base = root.parent().unwrap_or(root);
+                if let Ok(relative) = dir.strip_prefix(base) {
+                    res.folders.insert(path, relative.to_owned());
+                }
+            }
         } else {
             res.skipped_non_video += 1;
         }
@@ -158,7 +229,7 @@ fn scan_dir(dir: &Path, opts: &ScanOptions, res: &mut ScanResult, seen: &mut Has
             if is_excluded_dir(&path, opts) {
                 res.skipped_output_dirs += 1;
             } else {
-                scan_dir(&path, opts, res, seen);
+                scan_dir(root, &path, opts, res, seen);
             }
         }
     }
@@ -265,4 +336,33 @@ mod tests {
         assert!(!is_video_ext(Path::new("c.srt")));
         assert!(!is_video_ext(Path::new("noext")));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn distinct_paths_keep_hierarchy_and_compare_actual_bytes_only_on_size_matches() {
+    use std::fs;
+    let d = tempfile::tempdir().unwrap();
+    let album = d.path().join("Album");
+    let cd = album.join("一");
+    fs::create_dir_all(&cd).unwrap();
+    let a = album.join("a.wav");
+    let b = cd.join("a.wav");
+    let c = cd.join("clone.wav");
+    let mut samples = vec![1; 250_000];
+    fs::write(&a, &samples).unwrap();
+    fs::copy(&a, &c).unwrap();
+    fs::hard_link(&a, cd.join("linked.wav")).unwrap();
+    samples[145_671] = 0;
+    fs::write(&b, &samples).unwrap();
+    let opts = ScanOptions { recursive: true, include_audio: true, ..Default::default() };
+    let mut result = scan_inputs(&[album, a.clone()], &opts);
+    result.deduplicate(&[]);
+    assert_eq!(result.files, [a.clone(), b.clone()]);
+    assert_eq!(result.skipped_duplicates, 3);
+    assert_eq!(result.folders[&b], PathBuf::from("Album/一"));
+    let mut second = scan_inputs(&[c, b.clone()], &opts);
+    second.deduplicate(&[a]);
+    assert_eq!(second.files, [b]);
+    assert!(second.folders.is_empty());
 }

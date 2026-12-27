@@ -430,8 +430,8 @@ async fn remux_trim_extract_and_mux() {
         s.trim = Some(Trim { start: 1.0, end: Some(3.0) });
         s.output.name_template = "{name}_cut".into();
     });
-    let extract_ac3 = JobSpec::Extract(ExtractSpec { input: media("multi_audio.mkv"), stream_index: 2, output: out(&o) });
-    let extract_srt = JobSpec::Extract(ExtractSpec { input: media("multi_audio.mkv"), stream_index: 3, output: out(&o) });
+    let extract_ac3 = JobSpec::Extract(ExtractSpec { audio_workspace: false, input: media("multi_audio.mkv"), stream_index: 2, output: out(&o) });
+    let extract_srt = JobSpec::Extract(ExtractSpec { audio_workspace: false, input: media("multi_audio.mkv"), stream_index: 3, output: out(&o) });
     let mux = JobSpec::Mux(MuxSpec {
         main: media("no_audio.mp4"),
         keep_main_audio: true,
@@ -466,7 +466,7 @@ async fn adding_video_does_not_resume_paused_audio() {
     let r = rig().await;
     r.engine.set_paused(true);
     let mut ids = r.engine.enqueue(vec![JobSpec::Audio(AudioSpec {
-        input: media("h264_aac.mp4"), stream_index: 1, codec: AudioCodec::Aac, bitrate_kbps: 96, flac_level: None, output: out(&r.out_dir()),
+        input: media("h264_aac.mp4"), stream_index: 1, codec: AudioCodec::Aac, bitrate_kbps: 96, flac_level: None, min_savings: None, output: out(&r.out_dir()),
     })]);
     ids.extend(r.engine.enqueue(vec![convert(media("no_audio.mp4"), VideoCodec::H264, VideoMode::Lossy, Container::Mp4, &r.out_dir())]));
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -614,7 +614,7 @@ async fn audio_files_and_selected_video_tracks_are_encoded_and_verified() {
         .arg(&wav).status().unwrap().success());
     let original = std::fs::read(&wav).unwrap();
     let make = |input, stream_index, codec| JobSpec::Audio(AudioSpec {
-        input, stream_index, codec, bitrate_kbps: 96, flac_level: None, output: out(&r.out_dir()),
+        input, stream_index, codec, bitrate_kbps: 96, flac_level: None, min_savings: None, output: out(&r.out_dir()),
     });
     for codec in [AudioCodec::Aac, AudioCodec::Mp3, AudioCodec::Opus] {
         let ids = r.engine.enqueue(vec![make(wav.clone(), 0, codec)]);
@@ -648,7 +648,7 @@ async fn flac_levels_round_trip_the_same_pcm_and_keep_each_queue_snapshot() {
     let original = std::fs::read(&wav).unwrap();
     r.engine.set_paused(true);
     let make = |flac_level| JobSpec::Audio(AudioSpec {
-        input: wav.clone(), stream_index: 0, codec: AudioCodec::Flac, flac_level,
+        input: wav.clone(), stream_index: 0, codec: AudioCodec::Flac, flac_level, min_savings: None,
         bitrate_kbps: 0, output: out(&r.out_dir()),
     });
     let ids = r.engine.enqueue(vec![make(Some(5)), make(None), make(Some(12))]);
@@ -677,7 +677,7 @@ async fn flac_levels_round_trip_the_same_pcm_and_keep_each_queue_snapshot() {
 async fn lossless_audio_preserves_samples_channels_and_selected_stream() {
     let r = rig().await;
     let make = |input, stream_index, codec| JobSpec::Audio(AudioSpec {
-        input, stream_index, codec, bitrate_kbps: 0, flac_level: None, output: out(&r.out_dir()),
+        input, stream_index, codec, bitrate_kbps: 0, flac_level: None, min_savings: None, output: out(&r.out_dir()),
     });
     for (pcm, channels, codec, ext) in [
         ("pcm_s16le", "2", AudioCodec::Flac, "flac"),
@@ -734,7 +734,7 @@ async fn lossless_audio_rejects_different_samples_even_if_format_matches() {
     }
     let source = probe(&input).await;
     let spec = AudioSpec {
-        input, stream_index: 0, codec: AudioCodec::Flac, bitrate_kbps: 0, flac_level: None, output: out(dir.path()),
+        input, stream_index: 0, codec: AudioCodec::Flac, bitrate_kbps: 0, flac_level: None, min_savings: None, output: out(dir.path()),
     };
     let plan = plan_audio_file(&spec, &source, &PlanEnv {
         caps: &capabilities().await, threads: 1, temp_output: &output, work_dir: dir.path(), keyframes: None,
@@ -915,4 +915,54 @@ async fn previous_queue_files_stay_opt_in_and_offer_manual_recovery_after_restar
     assert_eq!(j.attempts, 2);
     assert!(check_ok(&j, "decode"));
     engine.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn audio_batch_guards_outputs_and_remembers_only_unchanged_successes() {
+    let r = rig().await;
+    let wav = r.dir.path().join("studio.wav");
+    assert!(std::process::Command::new(ffmpeg().ffmpeg)
+        .args(["-v", "error", "-f", "lavfi", "-i", "sine=duration=2:sample_rate=48000"])
+        .arg(&wav).status().unwrap().success());
+    let original = std::fs::read(&wav).unwrap();
+    let out_dir = r.out_dir();
+    let batch = |min, level| JobSpec::Audio(AudioSpec {
+        input: wav.clone(), stream_index: 0, codec: AudioCodec::Flac, bitrate_kbps: 0,
+        flac_level: Some(level), min_savings: Some(min),
+        output: OutputSettings { relative_dir: Some("Album/第一辑".into()), ..out(&out_dir) },
+    });
+    let default = batch(0, 8);
+    r.engine.set_paused(true);
+    let ids = r.engine.enqueue_batch(vec![default.clone(), batch(99, 8), batch(0, 5), default.clone()], true);
+    assert!(ids[3].is_none());
+    assert_eq!(r.engine.enqueue_batch(vec![default.clone()], true), [None]);
+    r.engine.set_paused(false);
+    let jobs = wait_terminal(&r.engine, &ids.into_iter().flatten().collect::<Vec<_>>(), T).await;
+    assert_done(&jobs[0]);
+    assert_done(&jobs[2]);
+    assert_eq!(jobs[1].state, JobState::Skipped);
+    assert!(check_ok(&jobs[1], "audioSamples") && jobs[1].output.is_none());
+    let output = jobs[0].output.as_ref().unwrap();
+    assert_eq!(output.parent().unwrap(), r.out_dir().join("Album/第一辑"));
+    assert_eq!(std::fs::read(&wav).unwrap(), original);
+    assert_eq!(r.engine.enqueue_batch(vec![default.clone()], true), [None]);
+    assert!(part_files(r.dir.path()).is_empty());
+    r.engine.shutdown().await;
+    let r = rig_in(r.dir).await;
+    r.engine.set_paused(true);
+    assert_eq!(r.engine.enqueue_batch(vec![default.clone()], true), [None]);
+    std::fs::remove_file(output).unwrap();
+    assert_ne!(r.engine.enqueue_batch(vec![default], true)[0], None);
+    std::fs::write(wav.clone(), [&original[..], &[0]].concat()).unwrap();
+    assert_ne!(r.engine.enqueue_batch(vec![batch(0, 5)], true)[0], None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn audio_savings_never_compares_an_extracted_track_to_the_whole_movie() {
+    let r = rig().await;
+    let ids = r.engine.enqueue(vec![JobSpec::Audio(AudioSpec {
+        input: media("h264_aac.mp4"), stream_index: 1, codec: AudioCodec::Aac, bitrate_kbps: 96,
+        flac_level: None, min_savings: Some(99), output: out(&r.out_dir()),
+    })]);
+    assert_done(&wait_terminal(&r.engine, &ids, T).await[0]);
 }

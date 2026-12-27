@@ -1,5 +1,5 @@
 import { type CSSProperties, type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { api, fileSrc, on } from "../lib/api";
+import { nextTrialId, api, fileSrc, on } from "../lib/api";
 import { bytes, clock, fileName, humanDuration, middleTruncate } from "../lib/format";
 import { notice, t } from "../lib/i18n";
 import { useStore } from "../lib/store";
@@ -91,8 +91,6 @@ function trialError(code: string) {
   } catch { /* FFmpeg also returns plain diagnostic messages. */ }
   return notice("issue", { code });
 }
-
-let requestSeq = 0;
 
 export function TrialDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const allStaged = useStore((st) => st.staged);
@@ -187,7 +185,7 @@ export function TrialDialog({ open, onClose }: { open: boolean; onClose: () => v
 
   const run = async () => {
     if (!file || !settings || active.current) return;
-    const request = ++requestSeq;
+    const request = nextTrialId();
     active.current = request;
     setRunning(true);
     setPart(0);

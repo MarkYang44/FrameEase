@@ -78,7 +78,7 @@ def main() -> None:
 
 ## RIFE AI 补帧
 
-补帧进程使用 [rife-ncnn-vulkan](https://github.com/nihui/rife-ncnn-vulkan/tree/20221029) 和 RIFE v4.6 模型。相关组件（包括 ncnn、glslang、OpenMP 和 macOS 的 MoltenVK）的许可文件位于应用资源目录 `ffmpeg/rife/licenses`。构建脚本和依赖版本见 `scripts/build-rife.py`。
+补帧进程使用 [rife-ncnn-vulkan](https://github.com/nihui/rife-ncnn-vulkan/tree/20221029) 和 RIFE v4.6 模型。相关组件（包括 ncnn、glslang、OpenMP 和 macOS 的 MoltenVK）的许可文件位于应用资源目录 `ffmpeg/rife/licenses`。构建脚本和依赖版本见 `scripts/build-rife.py`。Windows 补帧程序随附 Microsoft Visual C++ 运行库（MSVC、VCRuntime 和 OpenMP）的 x64 DLL。
 
 ## FFmpeg（随应用附带的独立程序）
 

@@ -12,7 +12,7 @@ Compress a batch, compare a short trial, trim a clip, or reorganize tracks. Fram
 ![macOS and Windows](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-555)
 [![MIT License](https://img.shields.io/badge/license-MIT-3457D5)](LICENSE)
 
-[Download v0.1.8](https://github.com/MarkYang44/FrameEase/releases/tag/v0.1.8) · [Quick start](#quick-start) · [Development](#development) · [Documentation](#documentation)
+[Download v0.1.9](https://github.com/MarkYang44/FrameEase/releases/tag/v0.1.9) · [Quick start](#quick-start) · [Development](#development) · [Documentation](#documentation)
 
 ## Overview
 
@@ -39,11 +39,12 @@ Browser previews with synthetic queue data, captured from the current interface.
 | **Audio compression** | Drop files or folders into **Audio** or select a soundtrack from a video. Choose AAC (M4A), MP3 or Opus at 64–320 kbps for lossy stereo output. |
 | **Lossless audio** | Choose FLAC or Apple Lossless (M4A) for 16-bit or 24-bit integer audio, or WavPack for 32-bit and floating-point sources. FrameEase checks decoded samples, sample rate and channels before saving. Lossless export can increase file size and cannot restore lost detail. |
 | **FLAC levels** | Under **Audio → Lossless → FLAC**, choose Standard (5), **High (8, default)** or Max (12). All preserve the same samples. Higher levels generally take longer and may save a little more space. Each queued file keeps its level. |
+| **Smart audio** | Choose an output per track, compare three FLAC levels on the same samples and keep only verified files that meet your savings goal. |
 | **AI interpolation** | In lossy mode, select **RIFE AI interpolation** and choose 30 or 60 fps (default). Use single-pass encoding with progressive, limited-range 8-bit SDR YUV 4:2:0 footage. The worker uses RIFE v4.6, detects repeated frames and avoids blending across detected cuts. Preview fast motion for artifacts before queuing. |
 | **Lossless encoding** | Enable only encoder/pixel-format combinations that pass self-tests, then compare every decoded output frame with the source. FFV1 archival output uses MKV. |
 | **Stream copy** | Remux or select tracks without re-encoding. Copied tracks are checked by their data hashes. |
 | **Trial encode** | Pick a scene or sample three parts of the video. Compare frames and measured quality, estimate total size and encode time, or try three quality presets. |
-| **Batch safeguards** | Set a minimum space saving for verified outputs or let eligible GPU jobs retry once on the CPU. Both options start off. |
+| **Video safeguards** | Set a minimum space saving for verified outputs or let eligible GPU jobs retry once on the CPU. Both options start off. |
 | **Trim and manage tracks** | Keyframe-based fast trimming or precise re-encoded trimming; merge audio/subtitles and extract individual tracks. |
 | **Batch queue** | Files, folders, drag and drop, optional recursive scanning, per-job settings, reordering, pause, cancel, retry, and restart recovery. |
 | **Inspect and reuse** | Detailed media information, copyable reports, built-in presets, and custom preset import/export. |
@@ -86,10 +87,21 @@ Switch language at **Settings → Appearance → Language**. Use **Trim**, **Tra
 
 | Shortcut | Action |
 | --- | --- |
-| `⌘/Ctrl + O` | Add videos |
+| `⌘/Ctrl + O` | Add files in Convert or Audio |
 | `⌘/Ctrl + Shift + O` | Add a folder |
 | `⌘/Ctrl + ,` | Open settings |
-| `⌘/Ctrl + Enter` | Start staged files from Convert |
+| `⌘/Ctrl + Enter` | Start staged files in Convert or Audio |
+
+### Compressing an audio library
+
+1. Open **Audio** and enable **Include subfolders** before adding a folder. Pick a **Custom folder** and enable **Preserve folder structure** to recreate the imported folder and its subfolders. Files picked individually go straight to the destination.
+2. Choose **Smart**. FrameEase suggests FLAC for compatible integer PCM and Apple Lossless tracks, and WavPack for 32-bit integer or float PCM. It leaves standalone MP3, AAC, FLAC and WavPack files alone. Compressed soundtracks in videos can be copied without re-encoding.
+3. Select **FLAC trial** to compare Levels 5, 8 and 12 on eligible tracks. Each level encodes the same ten evenly spaced 3-second samples, or the full track up to 30 seconds. Compare estimated sizes and sample encoding times per track or across the batch. Applying a level only affects future jobs.
+4. Set **Minimum savings** for single-track audio. Smart starts at 0% to skip larger files. At 5%, a verified file must be at least 5% smaller. Extracted tracks are never compared with the size of a movie. The app remembers the audio settings and destination when you reopen it.
+
+**Skip duplicates** compares file contents on import. It also checks for matching jobs in the queue. A completed job counts only if verification passed and the source and output still match their recorded sizes and modification times. Turn this option off to repeat an export. Removing a job clears that record.
+
+Each queue shows progress by job count, estimated time remaining when enough data is available, and net size changes for comparable verified results. Originals stay in place, so the size difference describes the exports and does not increase free disk space.
 
 ### Picking a quality setting
 
@@ -99,7 +111,7 @@ In **Trial encode**, use **Single** for a difficult scene or **Sampled** to spre
 
 ### Keeping useful results
 
-- **Minimum savings** starts at 10% when enabled. Set it to 0% to skip larger outputs. FrameEase checks the actual file size after verification and discards only its temporary output when the goal is missed. This applies to full-length lossy video conversions, excluding RIFE and incomplete sources.
+- For video, **Minimum savings** starts at 10% when enabled. Set it to 0% to skip larger outputs. FrameEase checks the actual file size after verification and discards only its temporary output when the goal is missed. This applies to full-length lossy video conversions, excluding RIFE and incomplete sources.
 - For eligible hardware encoding or video verification failures, choose **Retry on CPU** or enable one automatic retry. This restarts the job with the same codec in software, retains the original error and runs verification again.
 
 ## Processing limits

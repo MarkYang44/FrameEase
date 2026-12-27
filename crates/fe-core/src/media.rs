@@ -210,6 +210,11 @@ impl MediaInfo {
         self.video.iter().find(|v| !v.attached_pic)
     }
 
+    /// Extracting one track from a larger container is not file compression.
+    pub fn single_audio(&self) -> bool {
+        self.main_video().is_none() && self.audio.len() == 1 && self.subtitles.is_empty()
+    }
+
     pub fn is_mp4_family(&self) -> bool {
         self.format_name.contains("mp4") || self.format_name.contains("mov")
     }

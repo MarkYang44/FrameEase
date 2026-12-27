@@ -183,3 +183,35 @@ export async function captureAudioJobs(page: Page) {
     };
   });
 }
+
+// Synthetic batches only. The core integration tests measure real FLAC output.
+export async function stageAlbum(page: Page) {
+  await page.evaluate(async () => {
+    const url = performance.getEntriesByType("resource").map(r => r.name).find(u => new URL(u).pathname === "/src/lib/api.ts");
+    const { api } = await import(url!);
+    const paths = ["Disc 1/Studio.wav", "Disc 2/Studio.m4a", "Disc 2/Float.wav", "Bonus/Voice.mp3", "Bonus/Clip.mp4"]
+      .map(name => "/samples/Album/" + name);
+    const scan = api.scanInputs;
+    const probe = api.probeFiles;
+    api.scanInputs = async () => ({
+      files:paths, folders:Object.fromEntries(paths.map(path => [path, path.slice(9, path.lastIndexOf("/"))])),
+      errors:[], skippedDuplicates:0,
+    });
+    api.probeFiles = async (inputs: string[]) => inputs.map(path => {
+      const i = paths.indexOf(path);
+      return { path, info: { path, duration: 180, size: 34_500_000, video:i === 4 ? [{attachedPic:false}] : [], subtitles:[],
+        audio:[{ index:i === 4 ? 1 : 0, codec:["pcm_s24le","alac","pcm_f32le","mp3","aac"][i],
+          sampleFmt:i < 2 ? "s32" : "fltp", bitsPerSample:i < 2 ? 24 : i === 2 ? 32 : null, channels:2, sampleRate:48000 }] } };
+    });
+    api.flacTrial = async (path: string) => ({
+      sampleSecs:30, segments:10, levels:[5,8,12].map((level, i) => ({
+        level, bytes:4_800_000, encodeSecs:[0.18,0.32,1.67][i],
+        estFullBytes:(path.endsWith(".wav") ? 29_500_000 : 35_470_000) - [0,1_250_000,1_600_000][i],
+      })),
+    });
+    const state = window.__fe.getState();
+    state.setConfig(c => { c.audioExport!.folder = "/samples/Exports"; });
+    try { await state.dropHandler?.(["/samples/Album"]); }
+    finally { api.probeFiles = probe; api.scanInputs = scan; }
+  });
+}

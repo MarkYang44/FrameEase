@@ -7,7 +7,15 @@ $root = Split-Path -Parent $PSScriptRoot
 $json = & node (Join-Path $PSScriptRoot "stage-windows-portable.mjs")
 if ($LASTEXITCODE -ne 0) { throw "Could not stage the portable distribution" }
 $package = $json | ConvertFrom-Json
-Compress-Archive -LiteralPath $package.directory -DestinationPath $package.zip -CompressionLevel Optimal -Force
+# Use standard Deflate so Explorer can extract it without a third-party tool.
+# 7-Zip is already used by the Windows packaging checks.
+if (Get-Command 7z -ErrorAction SilentlyContinue) {
+  if (Test-Path -LiteralPath $package.zip) { Remove-Item -LiteralPath $package.zip }
+  & 7z a -tzip -mm=Deflate -mx=9 -bso0 $package.zip $package.directory
+  if ($LASTEXITCODE -ne 0) { throw "Could not compress the portable distribution" }
+} else {
+  Compress-Archive -LiteralPath $package.directory -DestinationPath $package.zip -CompressionLevel Optimal -Force
+}
 
 # Read back the actual archive from a Unicode/spaced path and compare every byte.
 # TEMP can contain an 8.3 alias (RUNNER~1) while Tauri reports a canonical path.

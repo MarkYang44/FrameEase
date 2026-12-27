@@ -81,13 +81,11 @@ def main() -> None:
     for tool in ("ffmpeg", "ffprobe"):
         relink(os.path.join(OUT, tool), "@loader_path/lib")
 
-    # install_name_tool invalidates signatures; ad-hoc sign (the app bundle is signed on top).
-    for f in [os.path.join(LIB, n) for n in seen] + [os.path.join(OUT, "ffmpeg"), os.path.join(OUT, "ffprobe")]:
-        subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", f], check=True, capture_output=True)
-
-    # Refuse to ship anything that still points at the build machine.
+    # Drop local symbols only. Keep dynamic exports and re-sign the relocated binaries.
     leftovers = []
-    for f in [os.path.join(LIB, n) for n in seen] + [os.path.join(OUT, "ffmpeg"), os.path.join(OUT, "ffprobe")]:
+    for f in queue + [os.path.join(OUT, "ffmpeg"), os.path.join(OUT, "ffprobe")]:
+        run("strip", "-x", f)
+        run("codesign", "--force", "--sign", "-", "--timestamp=none", f)
         leftovers += [d for d in deps(f) if d.startswith("/opt/") or "/usr/local/" in d]
     if leftovers:
         sys.exit(f"error: unresolved absolute library paths remain: {sorted(set(leftovers))}")
@@ -110,7 +108,7 @@ def main() -> None:
     with open(os.path.join(OUT, "LICENSE-NOTICE.txt"), "w") as f:
         f.write(
             f"""This folder contains {version} and the libraries it links against,
-copied unmodified from the build at {SRC}.
+relocated from {SRC}, stripped of local symbols and ad-hoc signed.
 Minimum macOS for these binaries: {minos}
 
 FFmpeg is licensed under the GNU LGPL v2.1 or later. This build enables GPL components

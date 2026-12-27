@@ -1,3 +1,4 @@
+import { isAudioJob } from "./lib/batch";
 import { useEffect } from "react";
 import { toast, Toaster } from "sonner";
 import { modalOpen } from "./components/ui";
@@ -22,8 +23,8 @@ const NAV: { view: View; icon: typeof Film; key: string }[] = [
 
 function Nav() {
   const view = useStore((st) => st.view);
-  const audio = useStore(useShallow(st => queueCounts(selectOrdered(st).filter(j => j.spec.kind === "audio"))));
-  const video = useStore(useShallow(st => queueCounts(selectOrdered(st).filter(j => j.spec.kind !== "audio"))));
+  const audio = useStore(useShallow(st => queueCounts(selectOrdered(st).filter(isAudioJob))));
+  const video = useStore(useShallow(st => queueCounts(selectOrdered(st).filter(j => !isAudioJob(j)))));
   const setView = useStore((st) => st.setView);
   const version = useStore((st) => st.app?.version);
   const item = (v: View, Icon: typeof Film, label: string) => {

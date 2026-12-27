@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ChevronDown, FileText, FolderSearch, MoreHorizontal, Play, RotateCcw, Square, X } from "lucide-react";
+import { batchStats, comparable, isAudioJob } from "../lib/batch";
 import { audioFormats } from "../lib/audio";
 import { qualityText } from "../lib/video";
 import { api } from "../lib/api";
@@ -75,8 +76,8 @@ const JobRow = memo(function JobRow({ job, index, total }: { job: Job; index: nu
   // The scheduler indexes the full queue, while the menu moves between visible rows.
   const move = (target: number) => run(async () => {
     const state = useStore.getState();
-    const audio = job.spec.kind === "audio";
-    const neighbor = selectOrdered(state).filter(j => (j.spec.kind === "audio") === audio)[target];
+    const audio = isAudioJob(job);
+    const neighbor = selectOrdered(state).filter(j => isAudioJob(j) === audio)[target];
     if (neighbor) await api.move(job.id, state.order.indexOf(neighbor.id));
   });
   const showLog = () => run(async () => setLog(await api.readLog(job.id)));
@@ -169,7 +170,7 @@ const JobRow = memo(function JobRow({ job, index, total }: { job: Job; index: nu
             )}
             {job.stats.pass && <span>{t("job.pass", { p: job.stats.pass })}</span>}
             {job.stats.speed !== null && job.state === "encoding" && <span>{t("job.speed", { x: job.stats.speed.toFixed(2) })}</span>}
-            {job.spec.kind !== "audio" && job.stats.fps !== null && job.state === "encoding" && <span>{Math.round(job.stats.fps)} fps</span>}
+            {!isAudioJob(job) && job.stats.fps !== null && job.state === "encoding" && <span>{Math.round(job.stats.fps)} fps</span>}
             {job.stats.etaSecs !== null && <span>{t("job.eta", { t: humanDuration(job.stats.etaSecs) })}</span>}
             {job.state === "verifying" && <span>{t("job.verifying")}</span>}
           </div>
@@ -183,7 +184,7 @@ const JobRow = memo(function JobRow({ job, index, total }: { job: Job; index: nu
               <strong>{bytes(job.outputSize)}</strong>
             </span>
           )}
-          {job.outputSize !== null && job.source?.size ? (
+          {job.outputSize !== null && job.source?.size && comparable(job) ? (
             (() => {
               const r = ratioLabel(job.outputSize, job.source.size);
               return <span className={r.smaller ? "ok-text" : ""}>{r.smaller ? t("job.saved", { p: r.text }) : t("job.grew", { p: r.text })}</span>;
@@ -322,7 +323,7 @@ const JobRow = memo(function JobRow({ job, index, total }: { job: Job; index: nu
 });
 
 export function QueueSection({ audio }: { audio: boolean }) {
-  const jobs = useStore(useShallow(st => selectOrdered(st).filter(j => (j.spec.kind === "audio") === audio)));
+  const jobs = useStore(useShallow(st => selectOrdered(st).filter(j => isAudioJob(j) === audio)));
   const counts = queueCounts(jobs);
   const { running, waiting } = counts;
   const list = useRef<HTMLDivElement>(null);
@@ -332,6 +333,7 @@ export function QueueSection({ audio }: { audio: boolean }) {
     row?.scrollIntoView({ block: "center" });
   }
   const status = useStore((st) => st.status);
+  const { fraction, finished, eta, saved } = batchStats(jobs, !!status?.paused || !!status?.blocked);
   const manifest = useStore((st) => st.manifest);
   const done = jobs.filter(j => j.state === "done" || j.state === "skipped").map(j => j.id);
   const clearLabel = t(jobs.some(j => j.state === "skipped") ? "queue.clearFinished" : "queue.clearDone");
@@ -388,6 +390,20 @@ export function QueueSection({ audio }: { audio: boolean }) {
         )}
       </div>
 
+      {jobs.length > 0 && (
+        <div className="batch-progress">
+          <div className="stats">
+            <strong>{t("batch.progress", { done: finished, total: jobs.length })} · {percent(fraction)}</strong>
+            {eta != null && <span>{t("batch.eta", { t: humanDuration(eta) })}</span>}
+            {saved != null && <span className={saved > 0 ? "ok-text" : ""}>
+              {t(saved < 0 ? "batch.grew" : "batch.saved", { size: bytes(Math.abs(saved)) })}
+            </span>}
+          </div>
+          <div role="progressbar" aria-label={t("batch.total")} aria-valuenow={Math.floor(fraction * 100)} className="timeline__track">
+            <div className="timeline__fill" style={{ transform: `scaleX(${fraction})` }} />
+          </div>
+        </div>
+      )}
       {status && status.recovered > 0 && status.paused && (
         <div className="banner banner--ask" style={{ marginBottom: "var(--space-10)" }}>
           <span className="grow">{t("queue.recovered", { n: status.recovered })}</span>

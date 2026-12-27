@@ -1,3 +1,4 @@
+import { isAudioJob } from "../lib/batch";
 import { useState, type ReactNode } from "react";
 import { FilePlus2, FolderPlus, Film, Music } from "lucide-react";
 import { pickPaths } from "../lib/api";
@@ -20,8 +21,9 @@ type Props = {
 /** Both workflows share the same drop target, responsive panes and queue controls. */
 export function MediaWorkspace({ kind, count, busy, pickFiles, addPaths, toolbar, inspector, children }: Props) {
   const audio = kind === "audio";
-  const hasJobs = useStore(st => st.order.some(id => st.jobs[id] && (st.jobs[id].spec.kind === "audio") === audio));
+  const hasJobs = useStore(st => st.order.some(id => st.jobs[id] && isAudioJob(st.jobs[id]) === audio));
   const recursiveScan = useStore(st => st.config?.recursiveScan ?? false);
+  const skipDuplicates = useStore(st => st.config?.skipDuplicates !== false);
   const setConfig = useStore(st => st.setConfig);
   const [showOutput, setShowOutput] = useState(false);
   const empty = !count && !hasJobs;
@@ -36,10 +38,15 @@ export function MediaWorkspace({ kind, count, busy, pickFiles, addPaths, toolbar
       </Button>
     </>
   );
-  const recursive = (
-    <Check checked={recursiveScan} onChange={checked => setConfig(c => { c.recursiveScan = checked; })}>
-      {t("add.recursive")}
-    </Check>
+  const options = (
+    <>
+      <Check checked={recursiveScan} onChange={checked => setConfig(c => { c.recursiveScan = checked; })}>
+        {t("add.recursive")}
+      </Check>
+      <Check checked={skipDuplicates} onChange={checked => setConfig(c => { c.skipDuplicates = checked; })}>
+        <span title={t("batch.duplicateHint")}>{t("batch.skip")}</span>
+      </Check>
+    </>
   );
 
   return (
@@ -56,14 +63,14 @@ export function MediaWorkspace({ kind, count, busy, pickFiles, addPaths, toolbar
               <div className="drop__title">{t(audio ? "ac.drop" : "add.dropTitle")}</div>
               <p className="drop__hint">{t(busy ? "ac.busy" : audio ? "ac.dropHint" : "add.dropHint")}</p>
               <div className="row row--wrap" style={{ justifyContent: "center" }}>{controls}</div>
-              {recursive}
+              <div className="row row--wrap import-options">{options}</div>
             </div>
           </div>
         ) : (
           <>
             <div className="toolbar">
               {controls}
-              {recursive}
+              {options}
               <span className="toolbar__grow" />
               {busy && <span className="small muted" role="status">{t("ac.busy")}</span>}
               {toolbar}

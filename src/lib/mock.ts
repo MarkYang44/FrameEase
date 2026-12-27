@@ -193,7 +193,7 @@ export async function invoke<T>(cmd: string, args?: Record<string, unknown>): Pr
       } as T;
     }
     case "scan_inputs":
-      return { files: args!.paths as string[], skippedTemp: 0, skippedOutputDirs: 0, skippedNonVideo: 0, errors: [] } as T;
+      return { files: args!.paths as string[], folders: {}, skippedDuplicates: 0, skippedTemp: 0, skippedOutputDirs: 0, skippedNonVideo: 0, errors: [] } as T;
     case "probe_files":
       return (args!.paths as string[]).map((p): ProbeEntry => ({ path: p, info: null, error: "inputUnreadable" })) as T;
     case "plan_preview":

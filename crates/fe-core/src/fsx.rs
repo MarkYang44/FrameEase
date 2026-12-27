@@ -118,9 +118,45 @@ pub fn output_dir_for(input: &Path, out: &OutputSettings) -> PathBuf {
         if sub.is_empty() { parent.to_path_buf() } else { parent.join(sanitize_file_name(sub)) }
     };
     match (out.dir, &out.custom_dir) {
-        (OutputDir::Custom, Some(dir)) => dir.clone(),
+        (OutputDir::Custom, Some(dir)) => match &out.relative_dir {
+            Some(rel) if relative_is_safe(rel) => dir.join(rel),
+            _ => dir.clone(),
+        },
         _ => beside(),
     }
+}
+
+fn relative_is_safe(path: &Path) -> bool {
+    path.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
+/// Do not follow an existing link (including Windows junctions) out of the
+/// selected destination while recreating the imported directory tree.
+pub fn create_output_dir(out: &OutputSettings, dir: &Path) -> io::Result<()> {
+    use std::fs;
+    let (OutputDir::Custom, Some(root), Some(rel)) = (out.dir, &out.custom_dir, &out.relative_dir)
+        else { return fs::create_dir_all(dir) };
+    if !relative_is_safe(rel) || root.join(rel) != dir {
+        return Err(io::Error::other("invalid output subfolder"));
+    }
+    fs::create_dir_all(root)?;
+    let mut next = root.clone();
+    for component in rel {
+        next.push(component);
+        match fs::create_dir(&next) {
+            Ok(()) => continue,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(e),
+        }
+        let meta = next.symlink_metadata()?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if meta.file_attributes() & 0x400 != 0 { return Err(io::Error::other("reparse point in output path")); }
+        }
+        if !meta.is_dir() { return Err(io::Error::other("linked or non-directory output path")); }
+    }
+    Ok(())
 }
 
 /// Desired output path: rendered name in the output dir. Never equal to the
@@ -421,6 +457,24 @@ mod tests {
         let f = d.path().join("Clip.MP4");
         fs::write(&f, b"x").unwrap();
         assert!(is_same_path(&f, &d.path().join("clip.mp4")));
+    }
+
+    #[test]
+    fn nested_outputs_never_escape_the_chosen_directory() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("out");
+        let mut out = out_settings(OutputDir::Custom, Some(root.clone()));
+        for bad in [PathBuf::from("../elsewhere"), d.path().join("absolute")] {
+            out.relative_dir = Some(bad);
+            assert!(create_output_dir(&out, &output_dir_for(Path::new("input"), &out)).is_err());
+        }
+        fs::create_dir(&root).unwrap();
+        #[cfg(unix)] {
+            std::os::unix::fs::symlink(d.path(), root.join("link")).unwrap();
+            out.relative_dir = Some("link/oops".into());
+            assert!(create_output_dir(&out, &root.join("link/oops")).is_err());
+            assert!(!d.path().join("oops").exists());
+        }
     }
 
     #[test]

@@ -2,7 +2,9 @@ import { create } from "zustand";
 import { toast } from "sonner";
 import { api, on } from "./api";
 import { setLocale, t } from "./i18n";
-import { isActive } from "./types";
+import { isActive, type JobSpec } from "./types";
+import { folderOutput } from "./batch";
+import { audioPrefs } from "./audio";
 import type {
   AppConfig,
   AppInfo,
@@ -21,6 +23,7 @@ import type {
 export type View = "audio" | "convert" | "trim" | "mux" | "info" | "settings";
 
 export interface Staged {
+  folder?: string;
   path: string;
   info: MediaInfo | null;
   error: string | null;
@@ -89,6 +92,52 @@ export function applyTheme(theme: string) {
   else delete root.dataset.theme;
 }
 
+// Collapse rapid slider changes and keep writes ordered across workspaces.
+let saving = false;
+let pending: AppConfig | undefined;
+async function persist(config: AppConfig) {
+  pending = config;
+  if (saving) return;
+  saving = true;
+  while (pending) {
+    const latest = pending;
+    pending = undefined;
+    try { await api.configSet(latest); }
+    catch (error) { toast.error(String(error)); }
+  }
+  saving = false;
+}
+
+export async function importFiles(paths: string[], staged: string[], audio: boolean, dest?: string | null) {
+  const { config, settings } = useStore.getState();
+  const output = settings?.output;
+  const dir = audio ? dest : output?.dir === "custom" ? output.customDir : null;
+  const scan = await api.scanInputs(paths, !!config?.recursiveScan, audio, dir, config?.skipDuplicates === false ? undefined : staged);
+  const have = new Set(staged);
+  const files = [...new Set(scan.files)].filter(path => !have.has(path));
+  const duplicates = (scan.skippedDuplicates ?? 0) + scan.files.length - files.length;
+  const skipped: string[] = [];
+  if (duplicates) skipped.push(t("batch.duplicates", { n: duplicates }));
+  if (scan.skippedTemp) skipped.push(t("add.skippedTemp", { n: scan.skippedTemp }));
+  if (scan.skippedOutputDirs) skipped.push(t("add.skippedOutput", { n: scan.skippedOutputDirs }));
+  if (scan.skippedNonVideo && !audio) skipped.push(t("add.skippedNonVideo", { n: scan.skippedNonVideo }));
+  if (scan.errors.length) toast.error(scan.errors[0]);
+  if (skipped.length || (!files.length && !scan.errors.length)) {
+    toast(files.length ? t("add.added", { n: files.length }) : t(audio ? "ac.nothing" : "add.nothing"),
+      { description: skipped.join(t("common.listSeparator")) });
+  }
+  return files.map(path => ({ path, folder: scan.folders?.[path] }));
+}
+
+export async function submitBatch(specs: JobSpec[]) {
+  const ids = await api.enqueue(specs, useStore.getState().config?.skipDuplicates !== false);
+  const skipped = ids.filter(id => id === null).length;
+  const n = ids.length - skipped;
+  if (skipped) toast(t("batch.reused", { n: skipped }), { description: n ? t("queue.addedCount", { n }) : t("batch.redo") });
+  else toast.success(t("queue.addedCount", { n }));
+  return ids;
+}
+
 let subscribed = false;
 let previewSeq = 0;
 
@@ -97,17 +146,17 @@ export const useStore = create<Store>((set, get) => {
     const { settings, staged, init } = get();
     if (!settings || init.kind !== "ready") return;
     const config = get().config;
-    if (config) {
+    if (config && config.defaults !== settings) {
       const next = { ...config, defaults: settings };
       set({ config: next });
-      api.configSet(next).catch(() => {});
+      void persist(next);
     }
     api.describeSettings(settings).then((choice) => set({ choice })).catch(() => {});
     const ready = staged.filter((s) => s.info);
     if (ready.length === 0) return;
     const seq = ++previewSeq;
     try {
-      const results = await api.planPreview(ready.map((s) => ({ path: s.path, settings })));
+      const results = await api.planPreview(ready.map(s => ({ path: s.path, settings: { ...settings, output: folderOutput(settings.output, s.folder) } })));
       if (seq !== previewSeq) return; // a newer change superseded this one
       const byPath = new Map(results.map((r) => [r.path, r]));
       const requested = new Set(ready);
@@ -175,14 +224,14 @@ export const useStore = create<Store>((set, get) => {
       set({
         init: b.init,
         caps: b.caps,
-        config: b.config,
+        config: { ...b.config, audioExport: audioPrefs(b.config.audioExport ?? {}) },
         app: b.app,
         jobs,
         order: b.status?.order ?? b.jobs.map((j) => j.id),
         status: b.status,
         manifest: b.manifest,
         presets: b.presets,
-        settings: get().settings ?? clone(b.config.defaults),
+        settings: get().settings ?? b.config.defaults,
       });
       if (b.init.kind === "ready") syncSettings();
     },
@@ -209,23 +258,14 @@ export const useStore = create<Store>((set, get) => {
 
     async addPaths(paths) {
       if (paths.length === 0) return;
-      const recursive = get().config?.recursiveScan ?? false;
-      const scan = await api.scanInputs(paths, recursive);
-      const skipped: string[] = [];
-      if (scan.skippedTemp) skipped.push(t("add.skippedTemp", { n: scan.skippedTemp }));
-      if (scan.skippedOutputDirs) skipped.push(t("add.skippedOutput", { n: scan.skippedOutputDirs }));
-      if (scan.skippedNonVideo) skipped.push(t("add.skippedNonVideo", { n: scan.skippedNonVideo }));
-      const have = new Set(get().staged.map((s) => s.path));
-      const fresh = [...new Set(scan.files)].filter((f) => !have.has(f));
-      if (fresh.length === 0) {
-        toast(t("add.nothing"), { description: skipped.length ? t("add.skipped", { n: skipped.length }) + skipped.join(t("common.listSeparator")) : undefined });
-        return;
-      }
-      const added: Staged[] = fresh.map((path) => ({ path, info: null, error: null, preview: null, loading: true }));
+      const fresh = await importFiles(paths, get().staged.map(s => s.path), false);
+      const have = new Set(get().staged.map(s => s.path));
+      const added: Staged[] = fresh.filter(f => !have.has(f.path))
+        .map(f => ({ ...f, info: null, error: null, preview: null, loading: true }));
+      if (!added.length) return;
       set((st) => ({ staged: [...st.staged, ...added] }));
-      if (skipped.length) toast(t("add.added", { n: fresh.length }), { description: t("add.skipped", { n: skipped.length }) + skipped.join(t("common.listSeparator")) });
       // Probe in small batches so the list fills in progressively.
-      for (let i = 0; i < fresh.length; i += 4) {
+      for (let i = 0; i < added.length; i += 4) {
         const batch = added.slice(i, i + 4);
         const entries = await api.probeFiles(batch.map(s => s.path));
         const byPath = new Map(entries.map((e) => [e.path, e]));
@@ -250,16 +290,16 @@ export const useStore = create<Store>((set, get) => {
       const useAac = offerAac(get());
       set({ submitting: true });
       try {
-        const ids = await api.enqueue(ready.map((s) => {
+        const ids = await submitBatch(ready.map((s) => {
           const snapshot = clone(settings);
+          if (s.folder) snapshot.output = folderOutput(snapshot.output, s.folder);
           if (useAac && needsAacFix(s)) snapshot.audio.onIncompatible = "transcode";
           return { kind: "convert" as const, input: s.path, settings: snapshot };
         }));
         // The engine returns IDs in input order. Preview updates keep the probed
         // info object, but removing and re-importing a path creates a new one.
-        const accepted = new Map(ready.slice(0, ids.length).map(s => [s.path, s.info]));
-        set((st) => ({ staged: st.staged.filter(s => accepted.get(s.path) !== s.info) }));
-        toast.success(t("queue.addedCount", { n: ids.length }));
+        const accepted = new Map(ready.filter((_, i) => ids[i] != null).map(s => [s.path, s.info]));
+        set((st) => ({ staged: st.staged.filter(s => !s.info || accepted.get(s.path) !== s.info) }));
       } finally {
         set({ submitting: false });
       }
@@ -273,7 +313,7 @@ export const useStore = create<Store>((set, get) => {
       set({ config: next });
       setLocale(next.locale);
       applyTheme(next.theme);
-      api.configSet(next).catch((e) => toast.error(String(e)));
+      void persist(next);
     },
 
     async refreshPresets() {

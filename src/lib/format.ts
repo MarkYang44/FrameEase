@@ -57,8 +57,9 @@ export function percent(p: number): string {
 }
 
 export function ratioLabel(out: number, src: number): { smaller: boolean; text: string } {
-  const r = out / src;
-  return r <= 1 ? { smaller: true, text: `${Math.round((1 - r) * 100)}%` } : { smaller: false, text: `${Math.round((r - 1) * 100)}%` };
+  const delta = Math.abs(1 - out / src) * 100;
+  const value = delta > 0 && delta < 0.01 ? "<0.01" : Number(delta.toFixed(delta < 10 ? 2 : 0));
+  return { smaller: out <= src, text: value + "%" };
 }
 
 export function fileName(path: string): string {

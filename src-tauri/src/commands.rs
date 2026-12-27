@@ -202,29 +202,23 @@ pub struct ProbeEntry {
     error: Option<String>,
 }
 
-fn file_stamp(p: &Path) -> Option<(u64, u64)> {
-    let m = std::fs::metadata(p).ok()?;
-    let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-    Some((m.len(), t))
-}
-
 /// Probe with a small cache keyed by size + mtime (re-probed when the file changes).
 async fn probe_cached(state: &State<'_, AppState>, path: &Path) -> Result<Arc<MediaInfo>, String> {
-    let stamp = file_stamp(path);
+    let stamp = fe_core::job::file_stamp(path);
     if let Some(s) = stamp
-        && let Some((len, t, m)) = lock(&state.probe_cache).get(path)
-        && (*len, *t) == s
+        && let Some((prev, m)) = lock(&state.probe_cache).get(path)
+        && *prev == s
     {
         return Ok(m.clone());
     }
     let backend = lock(&state.backend).clone().ok_or("backend.notReady")?;
     let info = Arc::new(media::probe(&backend.ffprobe, path).await.map_err(|e| e.code().to_string())?);
-    if let Some((len, t)) = stamp {
+    if let Some(stamp) = stamp {
         let mut cache = lock(&state.probe_cache);
         if cache.len() > 2000 {
             cache.clear();
         }
-        cache.insert(path.to_path_buf(), (len, t, info.clone()));
+        cache.insert(path.to_path_buf(), (stamp, info.clone()));
     }
     Ok(info)
 }
@@ -234,21 +228,16 @@ pub async fn probe_files(state: State<'_, AppState>, paths: Vec<String>) -> Res<
     let mut out = Vec::with_capacity(paths.len());
     // Small batches keep many simultaneous ffprobe processes from flooding the machine.
     for chunk in paths.chunks(4) {
-        let futs = chunk.iter().map(|p| {
-            let path = PathBuf::from(p);
-            let state = &state;
-            async move {
-                match probe_cached(state, &path).await {
-                    Ok(m) => ProbeEntry { path, info: Some((*m).clone()), error: None },
-                    Err(e) => ProbeEntry { path, info: None, error: Some(e) },
-                }
-            }
-        });
-        let mut results = Vec::new();
-        for f in futs {
-            results.push(f.await);
-        }
-        out.extend(results);
+        let state = &state;
+        let probe = |i: usize| async move {
+            let path = PathBuf::from(chunk.get(i)?);
+            Some(match probe_cached(state, &path).await {
+                Ok(m) => ProbeEntry { path, info: Some((*m).clone()), error: None },
+                Err(e) => ProbeEntry { path, info: None, error: Some(e) },
+            })
+        };
+        let (a, b, c, d) = tokio::join!(probe(0), probe(1), probe(2), probe(3));
+        out.extend([a, b, c, d].into_iter().flatten());
     }
     Ok(out)
 }
@@ -256,7 +245,7 @@ pub async fn probe_files(state: State<'_, AppState>, paths: Vec<String>) -> Res<
 #[tauri::command]
 pub async fn scan_inputs(
     state: State<'_, AppState>, paths: Vec<String>, recursive: bool,
-    include_audio: Option<bool>, output_dir: Option<PathBuf>,
+    include_audio: Option<bool>, output_dir: Option<PathBuf>, staged: Option<Vec<PathBuf>>,
 ) -> Res<ScanResult> {
     let cfg = lock(&state.config).clone();
     let mut exclude_dirs = Vec::new();
@@ -270,7 +259,11 @@ pub async fn scan_inputs(
     exclude_dirs.extend(output_dir);
     let opts = ScanOptions { recursive, include_audio: include_audio.unwrap_or(false), exclude_dirs, exclude_dir_names: names };
     let list: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-    tauri::async_runtime::spawn_blocking(move || scan::scan_inputs(&list, &opts)).await.map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut result = scan::scan_inputs(&list, &opts);
+        if let Some(existing) = staged { result.deduplicate(&existing); }
+        result
+    }).await.map_err(|e| e.to_string())
 }
 
 #[derive(Deserialize)]
@@ -347,12 +340,9 @@ pub async fn settings_apply_fix(mut settings: JobSettings, fix: String) -> Res<J
 }
 
 #[tauri::command]
-pub async fn enqueue(state: State<'_, AppState>, specs: Vec<JobSpec>) -> Res<Vec<String>> {
-    if specs.is_empty() {
-        return Ok(vec![]);
-    }
-    let ids = engine(&state)?.enqueue(specs);
-    Ok(ids)
+pub async fn enqueue(state: State<'_, AppState>, specs: Vec<JobSpec>, unique: Option<bool>) -> Res<Vec<Option<String>>> {
+    let e = engine(&state)?;
+    Ok(e.enqueue_batch(specs, unique.unwrap_or(false)))
 }
 
 #[derive(Serialize)]
@@ -479,14 +469,15 @@ pub async fn config_get(state: State<'_, AppState>) -> Res<AppConfig> {
 }
 
 #[tauri::command]
-pub async fn config_set(state: State<'_, AppState>, config: AppConfig) -> Res<()> {
+pub async fn config_set(state: State<'_, AppState>, mut config: AppConfig) -> Res<()> {
     let p = paths(&state)?;
     let mut c = lock(&state.config);
-    // The backend folder is changed through `set_ffmpeg_dir` only.
-    let ffmpeg_dir = c.ffmpeg_dir.clone();
+    // These are updated by dedicated commands, independently of UI autosave.
+    config.ffmpeg_dir.clone_from(&c.ffmpeg_dir);
+    config.concurrency = c.concurrency;
+    let bytes = serde_json::to_vec_pretty(&config).map_err(|e| e.to_string())?;
+    store::save_atomic(&p.config, &bytes).map_err(|e| e.to_string())?;
     *c = config;
-    c.ffmpeg_dir = ffmpeg_dir;
-    save_json(&p.config, &*c);
     Ok(())
 }
 
@@ -576,15 +567,45 @@ pub struct TrialArgs {
     request_id: u32,
 }
 
+fn begin_trial(state: &AppState, id: u32) -> CancellationToken {
+    let token = CancellationToken::new();
+    if let Some((_, old)) = lock(&state.trial_cancel).replace((id, token.clone())) {
+        old.cancel();
+    }
+    token
+}
+
+fn trial_error(error: TrialError) -> String {
+    match error {
+        TrialError::Rejected(n) => serde_json::to_string(&n).unwrap_or(n.code),
+        TrialError::Cancelled => "cancelled".into(),
+        TrialError::Failed(d) => d.lines().last().unwrap_or("trial failed").to_string(),
+        TrialError::NeedsSelfTest { .. } => "losslessNotVerified".into(),
+    }
+}
+
+#[tauri::command]
+pub async fn flac_trial(
+    app: AppHandle, state: State<'_, AppState>, path: PathBuf, stream_index: u32, request_id: u32,
+) -> Res<trial::FlacTrial> {
+    let caps = engine(&state)?.caps();
+    let ff = lock(&state.backend).clone().ok_or("backend.notReady")?;
+    let token = begin_trial(&state, request_id);
+    let _workspace = state.trial_workspace.lock().await;
+    let media = tokio::select! {
+        _ = token.cancelled() => return Err("cancelled".into()),
+        info = probe_cached(&state, &path) => info?,
+    };
+    trial::flac(&ff, &caps, &media, stream_index, &paths(&state)?.previews, &token,
+        |done| crate::emit_all(&app, "fe://trial", (request_id, done, 3))).await.map_err(trial_error)
+}
+
 #[tauri::command]
 pub async fn trial_run(app: AppHandle, state: State<'_, AppState>, args: TrialArgs) -> Res<TrialResult> {
     let e = engine(&state)?;
     let backend = lock(&state.backend).clone().ok_or("backend.notReady")?;
     let work = paths(&state)?.previews.join("trial");
-    let token = CancellationToken::new();
-    if let Some((_, old)) = lock(&state.trial_cancel).replace((args.request_id, token.clone())) {
-        old.cancel();
-    }
+    let token = begin_trial(&state, args.request_id);
     // All trials share the same output and pass logs. Let the previous writer
     // exit before reusing them, including when a cancelled self-test finishes.
     let _workspace = state.trial_workspace.lock().await;
@@ -608,15 +629,9 @@ pub async fn trial_run(app: AppHandle, state: State<'_, AppState>, args: TrialAr
                 tested = true;
                 e.ensure_lossless(&encoder, &pix_fmt).await;
             }
-            Err(TrialError::NeedsSelfTest { .. }) => return Err("losslessNotVerified".into()),
             Err(error) => {
                 let _ = std::fs::remove_dir_all(&work);
-                return Err(match error {
-                    TrialError::Rejected(n) => serde_json::to_string(&n).unwrap_or(n.code),
-                    TrialError::Cancelled => "cancelled".into(),
-                    TrialError::Failed(d) => d.lines().last().unwrap_or("trial failed").to_string(),
-                    TrialError::NeedsSelfTest { .. } => unreachable!(),
-                });
+                return Err(trial_error(error));
             }
         }
     }

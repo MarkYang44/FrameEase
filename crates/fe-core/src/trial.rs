@@ -111,6 +111,22 @@ impl From<PlanError> for TrialError {
     }
 }
 
+mod flac;
+pub use flac::{FlacTrial, flac};
+
+async fn run_sample(
+    ff: &FfmpegPaths, args: &[String], rife: Option<&crate::rife::Input>, dir: &Path, cancel: &CancellationToken,
+) -> Result<(), TrialError> {
+    if cancel.is_cancelled() { return Err(TrialError::Cancelled); }
+    let opts = RunOptions { program: &ff.ffmpeg, args, cwd: Some(dir), log_path: None, stall_limit: None };
+    match process::run_pass(opts, rife, cancel, |_| {}, |_| {}).await {
+        Ok(Outcome::Success) => Ok(()),
+        Ok(Outcome::Cancelled) => Err(TrialError::Cancelled),
+        Ok(Outcome::Failed { tail, .. } | Outcome::Stalled { tail }) => Err(TrialError::Failed(tail.join("\n"))),
+        Err(e) => Err(TrialError::Failed(e.to_string())),
+    }
+}
+
 fn spans(mode: TrialMode, start: f64, budget: f64, total: Option<f64>) -> Vec<(f64, f64)> {
     let budget = budget.clamp(1.0, 60.0);
     let Some(total) = total else { return vec![(start.max(0.0), budget)]; };
@@ -204,13 +220,7 @@ pub async fn analyze(
             }
             let started = Instant::now();
             for pass in &plan.passes {
-                let opts = RunOptions { program: &ff.ffmpeg, args: &pass.args, cwd: Some(work_dir), log_path: None, stall_limit: None };
-                match process::run_pass(opts, plan.rife.as_ref(), cancel, |_| {}, |_| {}).await {
-                    Ok(Outcome::Success) => {}
-                    Ok(Outcome::Cancelled) => return Err(TrialError::Cancelled),
-                    Ok(Outcome::Failed { tail, .. } | Outcome::Stalled { tail }) => return Err(TrialError::Failed(tail.join("\n"))),
-                    Err(e) => return Err(TrialError::Failed(e.to_string())),
-                }
+                run_sample(ff, &pass.args, plan.rife.as_ref(), work_dir, cancel).await?;
             }
             let encode_secs = started.elapsed().as_secs_f64();
             let bytes = std::fs::metadata(&out).map_err(|e| TrialError::Failed(e.to_string()))?.len();

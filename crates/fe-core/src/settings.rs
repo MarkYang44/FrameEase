@@ -337,6 +337,11 @@ pub struct OutputSettings {
     pub container: Container,
     pub dir: OutputDir,
     pub custom_dir: Option<PathBuf>,
+    /// Set per input at enqueue, never on a saved preset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relative_dir: Option<PathBuf>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub preserve_folders: bool,
     pub subfolder: String,
     /// Tokens: {name} {codec} {mode} {date}
     pub name_template: String,
@@ -352,6 +357,8 @@ impl Default for OutputSettings {
             container: Container::Mp4,
             dir: OutputDir::BesideSource,
             custom_dir: None,
+            relative_dir: None,
+            preserve_folders: false,
             subfolder: DEFAULT_SUBFOLDER.to_string(),
             name_template: "{name}_{codec}".to_string(),
             conflict: ConflictPolicy::Rename,
@@ -417,6 +424,8 @@ pub struct ExtractSpec {
     pub input: PathBuf,
     /// Absolute stream index in the input.
     pub stream_index: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub audio_workspace: bool,
     pub output: OutputSettings,
 }
 
@@ -432,6 +441,9 @@ pub struct AudioSpec {
     /// Pre-0.1.8 jobs omit this and keep FFmpeg's original encoder default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flac_level: Option<u8>,
+    /// Only comparable single-track audio files are subject to this threshold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_savings: Option<u8>,
     pub output: OutputSettings,
 }
 

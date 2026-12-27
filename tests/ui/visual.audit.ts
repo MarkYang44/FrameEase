@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { captureAudioJobs, loadSample, showRecoveryJobs, simulateMissedGoal, stagePcm, switchDropTarget } from "./sample";
+import { captureAudioJobs, loadSample, showRecoveryJobs, simulateMissedGoal, stageAlbum, stagePcm, switchDropTarget } from "./sample";
 import tokens from "../../design/tokens.json" with { type: "json" };
 
 type Capture = { file: string; issues: string[] };
@@ -25,7 +25,7 @@ async function inspect(page: Page) {
     const issues = new Set<string>();
     const nodes = (s: string) => [...document.querySelectorAll<HTMLElement>(s)].filter(e => e.offsetWidth);
     const label = (e: Element) => e.classList[0] || e.tagName;
-    const groups = ".app,.main,.convert,.pane-switch,.work,.page,.inspector,.summary,.item,.block,.row,.dialog,.menu,.table,.kv,.seg,.checks,.toolbar,.queue-controls,.section__head,.audio-file,.audio-file__source,.dialog__actions,.item__main,.details,.nav,.banner,.drop";
+    const groups = ".app,.main,.convert,.pane-switch,.work,.page,.inspector,.summary,.item,.block,.row,.dialog,.menu,.table,.kv,.seg,.checks,.toolbar,.queue-controls,.section__head,.audio-file,.audio-file__source,.dialog__actions,.item__main,.details,.nav,.banner,.drop,.flac-trial,.batch-progress";
     for (const e of [document.documentElement, ...nodes(groups + ",button,.chip,.field,.item__actions")]) {
       const dx = e.scrollWidth - e.clientWidth;
       if (dx > 1) issues.add(label(e) + " overflow " + dx + "px");
@@ -240,6 +240,25 @@ test("render and inspect FrameEase layouts", async ({context}, info) => {
             await closeNotification(page);
             await flac.evaluate(e => e.scrollIntoView({block:"center"}));
             await snap("audio-flac-queue");
+            await stageAlbum(page);
+            await page.locator(".work").evaluate(e => e.scrollTop = 0);
+            if (split) await output.click();
+            await page.locator('.inspector [data-value="smart"]').click();
+            await page.getByRole("checkbox", { name: /保留文件夹结构|Preserve folder structure/ }).check();
+            await page.locator(".inspector").evaluate(e => e.scrollTop = 0);
+            await snap("audio-smart");
+            await page.locator(".inspector").evaluate(e => e.scrollTop = e.scrollHeight);
+            await snap("audio-guard");
+            if (split) await page.locator(".pane-switch button").first().click();
+            await snap("audio-mixed");
+            await page.getByRole("button", { name: /FLAC 试压|FLAC trial/ }).click();
+            await page.locator(".flac-trial .btn--primary").click();
+            await page.locator(".flac-trial table").waitFor();
+            await snap("audio-trial");
+            await page.locator(".dialog").evaluate(e => e.scrollTop = e.scrollHeight);
+            await snap("audio-apply");
+            await page.keyboard.press("Escape");
+            await page.locator(".dialog").waitFor({state:"hidden"});
             continue;
           }
           if (view !== "settings") {

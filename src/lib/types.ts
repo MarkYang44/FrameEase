@@ -79,6 +79,8 @@ export interface OutputSettings {
   container: Container;
   dir: OutputDir;
   customDir: string | null;
+  preserveFolders?: boolean;
+  relativeDir?: string;
   subfolder: string;
   nameTemplate: string;
   conflict: ConflictPolicy;
@@ -117,6 +119,7 @@ export interface MuxSpec {
   output: OutputSettings;
 }
 export interface ExtractSpec {
+  audioWorkspace?: boolean;
   input: string;
   streamIndex: number;
   output: OutputSettings;
@@ -125,7 +128,7 @@ export interface ExtractSpec {
 export type JobSpec =
   | { kind: "convert"; input: string; settings: JobSettings }
   | ({ kind: "mux" } & MuxSpec)
-  | { kind: "audio"; input: string; streamIndex: number; codec: AudioFileCodec; bitrateKbps?: number; flacLevel?: FlacLevel; output: OutputSettings }
+  | { kind: "audio"; input: string; streamIndex: number; codec: AudioFileCodec; bitrateKbps?: number; flacLevel?: FlacLevel; minSavings?: number; output: OutputSettings }
   | ({ kind: "extract" } & ExtractSpec);
 
 export type JobState = "waiting" | "needsInput" | "probing" | "encoding" | "muxing" | "verifying" | "done" | "skipped" | "cancelled" | "failed";
@@ -378,6 +381,8 @@ export interface ProbeEntry {
 }
 
 export interface ScanResult {
+  folders: Record<string, string>;
+  skippedDuplicates: number;
   files: string[];
   skippedTemp: number;
   skippedOutputDirs: number;
@@ -464,7 +469,28 @@ export interface Preset {
   builtin: boolean;
 }
 
+export interface FlacTrial {
+  segments: number;
+  sampleSecs: number;
+  levels: { level: FlacLevel; bytes: number; encodeSecs: number; estFullBytes: number }[];
+}
+
+export interface AudioPrefs {
+  mode: "lossy" | "lossless" | "smart";
+  lossyCodec: AudioFileCodec;
+  losslessCodec: AudioFileCodec;
+  flacLevel: FlacLevel;
+  rate: number;
+  customRate: number;
+  folder?: string | null; // undefined inherits video, null explicitly exports beside the source
+  keepMetadata?: boolean;
+  preserveFolders?: boolean;
+  minSavings?: number | null;
+}
+
 export interface AppConfig {
+  skipDuplicates?: boolean;
+  audioExport?: AudioPrefs;
   ffmpegDir: string | null;
   concurrency: Concurrency;
   defaults: JobSettings;

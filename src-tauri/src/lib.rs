@@ -30,6 +30,10 @@ pub struct AppConfig {
     /// Settings shown for new files (each queued job snapshots them).
     pub defaults: JobSettings,
     pub recursive_scan: bool,
+    pub skip_duplicates: bool,
+    /// UI-only preferences. The client validates individual values on restore.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_export: Option<serde_json::Value>,
     pub theme: String,
     pub locale: String,
 }
@@ -41,6 +45,8 @@ impl Default for AppConfig {
             concurrency: Concurrency::Auto,
             defaults: JobSettings::default(),
             recursive_scan: false,
+            skip_duplicates: true,
+            audio_export: None,
             theme: "system".into(),
             locale: "zh-CN".into(),
         }
@@ -68,7 +74,7 @@ pub struct Paths {
 }
 
 /// Probe results keyed by path, valid while (size, mtime) are unchanged.
-pub type ProbeCache = HashMap<PathBuf, (u64, u64, Arc<MediaInfo>)>;
+pub type ProbeCache = HashMap<PathBuf, (fe_core::job::FileStamp, Arc<MediaInfo>)>;
 
 pub struct AppState {
     pub engine: tokio::sync::OnceCell<Engine>,
@@ -298,6 +304,7 @@ pub fn run() {
             commands::preset_export,
             commands::preset_import,
             commands::trial_run,
+            commands::flac_trial,
             commands::trial_cancel,
             commands::extract_frame,
             commands::keyframes,

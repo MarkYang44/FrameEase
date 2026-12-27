@@ -81,6 +81,7 @@ pub fn import_json_with_default_name(text: &str, default_name: &str) -> Result<P
         settings.output.dir = OutputDir::BesideSource;
         settings.output.custom_dir = None;
     }
+    settings.output.relative_dir = None;
     settings.subtitles.external.clear();
     if let Some(BurnSource::External { .. }) = settings.subtitles.burn {
         settings.subtitles.burn = None;
