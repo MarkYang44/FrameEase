@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { captureAudioJobs, loadSample, showRecoveryJobs, simulateMissedGoal } from "./sample";
+import { captureAudioJobs, loadSample, showRecoveryJobs, simulateMissedGoal, switchDropTarget } from "./sample";
 import tokens from "../../design/tokens.json" with { type: "json" };
 
 type Capture = { file: string; issues: string[] };
@@ -73,20 +73,6 @@ test("render and inspect FrameEase layouts", async ({context}, info) => {
   try {
     await Promise.all(sizes.map(async ([width, height]) => {
       const page = await context.newPage();
-      // Navigation updates the view before React installs its drop handler.
-      // Never deliver the fixture to the previous page while effects flush.
-      const switchDropTarget = async (click: () => Promise<void>) => {
-        const previous = await page.evaluateHandle(() => window.__fe.getState().dropHandler);
-        try {
-          await click();
-          await page.waitForFunction(old => {
-            const handler = window.__fe.getState().dropHandler;
-            return !!handler && handler !== old;
-          }, previous);
-        } finally {
-          await previous.dispose();
-        }
-      };
       page.on("pageerror", error => errors.push(error.message));
       for (const [locale, theme] of modes) {
         const snap = (state: string) => capture(page, [width,locale,theme,state].join("-"));
@@ -192,7 +178,7 @@ test("render and inspect FrameEase layouts", async ({context}, info) => {
         for (const [index, view] of ["audio","trim","mux","info","settings"].entries()) {
           const selectView = () => nav.nth(index + 1).click();
           if (view === "settings") await selectView();
-          else await switchDropTarget(selectView);
+          else await switchDropTarget(page, selectView);
           if (view === "audio") {
             await expect(page.locator(".drop")).toBeVisible();
             await snap("audio-empty");
@@ -236,7 +222,7 @@ test("render and inspect FrameEase layouts", async ({context}, info) => {
           }
           await snap(view);
           if (view === "mux") {
-            await switchDropTarget(() => page.getByRole("tab").last().click());
+            await switchDropTarget(page, () => page.getByRole("tab").last().click());
             await page.evaluate(() => window.__fe.getState().dropHandler?.(["/samples/input.mp4"]));
             await page.locator(".table").waitFor();
             await snap("extract");

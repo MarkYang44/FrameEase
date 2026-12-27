@@ -306,6 +306,11 @@ async fn metrics(
     let (w, h) = v.display_dims();
     let fmt = if v.bit_depth.unwrap_or(8) > 8 { "yuv420p10le" } else { "yuv420p" };
     let scale = if (ev.width, ev.height) != (w, h) { format!("scale={w}:{h}:flags=bicubic,") } else { String::new() };
+    // Comparable encodes pass through one output frame per input frame. Pair
+    // by index on a shared clock in the metric filters only: MKV and MP4
+    // timestamps can round in opposite directions, including on VFR clips.
+    // Stop at the shorter stream instead of repeating a boundary frame.
+    let align = "settb=1/30,setpts=N";
     // Some builds advertise libvmaf even if the model cannot be loaded.
     // Re-run the measurements without it rather than guessing a score.
     let mut vmaf = caps.has_filter("libvmaf");
@@ -314,12 +319,12 @@ async fn metrics(
         let video_index = v.index;
         let n = if vmaf { 3 } else { 2 };
         let mut graph = format!(
-            "[0:{video_index}]setpts=PTS-STARTPTS,format={fmt},split={n}[r1][r2]{r3};[1:v]setpts=PTS-STARTPTS,{scale}format={fmt},split={n}[d1][d2]{d3};[d1][r1]psnr[o1];[d2][r2]ssim[o2]",
+            "[0:{video_index}]{align},format={fmt},split={n}[r1][r2]{r3};[1:v]{align},{scale}format={fmt},split={n}[d1][d2]{d3};[d1][r1]psnr=shortest=1[o1];[d2][r2]ssim=shortest=1[o2]",
             r3 = if vmaf { "[r3]" } else { "" },
             d3 = if vmaf { "[d3]" } else { "" },
         );
         if vmaf {
-            graph.push_str(&format!(";[d3][r3]libvmaf=n_threads={}[o3]", caps.cpu.logical.max(1)));
+            graph.push_str(&format!(";[d3][r3]libvmaf=n_threads={}:shortest=1[o3]", caps.cpu.logical.max(1)));
         }
         let (ss, t) = (format!("{start:.3}"), format!("{seg:.3}"));
         let (src, dst) = (ff_path(&media.path), ff_path(out));

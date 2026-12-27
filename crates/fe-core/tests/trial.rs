@@ -133,6 +133,30 @@ async fn three_samples_cover_the_source_and_recommend_real_settings() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn quality_compares_matching_frames_across_container_time_bases() {
+    let work = tempfile::tempdir().unwrap();
+    let caps = capabilities().await;
+    let mut args = req(VideoCodec::H264, VideoMode::Lossy);
+    args.settings.video.speed = Speed::Fast;
+    args.settings.video.hw_decode = false;
+    args.settings.video.level = 25;
+    // MKV stores these timestamps in milliseconds. MP4 rounds them to a
+    // different clock. A floor-based match often picks the preceding frame.
+    for file in ["multi_audio.mkv", "vfr.mkv"] {
+        args.input = media(file);
+        let r = trial::analyze(&ffmpeg(), &caps, &args, work.path(), &CancellationToken::new(),
+            trial::TrialMode::Multi, |_, _| {}).await.unwrap();
+        assert_eq!(r.samples.len(), 3);
+        for sample in r.samples {
+            assert!(sample.ssim.unwrap() > 0.99, "{file}: {sample:?}");
+            if let Some(vmaf) = sample.vmaf {
+                assert!(vmaf > 93.0, "{file}: {sample:?}");
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn multi_uses_full_budget_and_can_be_cancelled_between_samples() {
     let work = tempfile::tempdir().unwrap();
     let mut args = req(VideoCodec::H264, VideoMode::Lossy);

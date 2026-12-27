@@ -1,4 +1,4 @@
-import { captureAudioJobs, loadSample, showRecoveryJobs, simulateMissedGoal } from "./sample";
+import { captureAudioJobs, loadSample, showRecoveryJobs, simulateMissedGoal, switchDropTarget } from "./sample";
 import { expect, test, type Page } from "@playwright/test";
 import type { useStore } from "../../src/lib/store";
 import type { MediaInfo } from "../../src/lib/types";
@@ -47,10 +47,15 @@ test("the inspector wraps long values and cannot pan horizontally", async ({ pag
   await open(page);
   await page.setViewportSize({ width: 920, height: 620 });
   await page.getByRole("button", { name: "高级设置", exact: true }).click();
+  // A debounced encoder lookup can replace direct edits to the store. Supply
+  // the long name at the API boundary and request a fresh quality level.
   await page.evaluate(async () => {
-    const st = window.__fe.getState();
-    window.__fe.setState({ choice: { ...st.choice!, label: "hardware_encoder_".repeat(16) } });
+    const url = performance.getEntriesByType("resource").map(r => r.name).find(u => new URL(u).pathname === "/src/lib/api.ts");
+    const { api } = await import(url!) as typeof import("../../src/lib/api");
+    const describe = api.describeSettings;
+    api.describeSettings = async settings => ({ ...await describe(settings), label: "hardware_encoder_".repeat(16) });
   });
+  await page.getByRole("radio", {name: "高画质", exact: true}).click();
   await expect(page.locator(".ins__value")).toContainText("hardware_encoder_".repeat(16));
   await expect.poll(() => page.locator(".inspector").evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
   await page.locator(".inspector").evaluate((el) => { el.scrollLeft = 1000; el.scrollTop = 500; });
@@ -104,12 +109,12 @@ test("media details, trimming, and track tools use English after a file is loade
   await language(page, "en");
   await loadSample(page);
   for (const view of [2, 3, 4]) {
-    await page.locator(".nav__item").nth(view).click();
+    await switchDropTarget(page, () => page.locator(".nav__item").nth(view).click());
     await page.evaluate(() => window.__fe.getState().dropHandler?.(["/samples/input.mp4"]));
     await expect(page.locator(".page__inner")).toContainText("input.mp4");
     expect(await page.locator(".page__inner").innerText()).not.toMatch(/\p{Script=Han}/u);
     if (view === 3) {
-      await page.getByRole("tab", { name: "Extract tracks" }).click();
+      await switchDropTarget(page, () => page.getByRole("tab", { name: "Extract tracks" }).click());
       await page.evaluate(() => window.__fe.getState().dropHandler?.(["/samples/input.mp4"]));
       await expect(page.locator(".table")).toContainText("2 channels");
       expect(await page.locator(".page__inner").innerText()).not.toMatch(/\p{Script=Han}/u);
@@ -168,7 +173,7 @@ test("RIFE is opt-in, locks the frame rate and turns off for copy mode", async (
 test("audio compression stages tracks, skips silent inputs and queues the requested bitrate", async ({ page }) => {
   await open(page);
   await page.setViewportSize({ width: 920, height: 620 });
-  await page.getByTitle("音频", { exact: true }).click();
+  await switchDropTarget(page, () => page.getByTitle("音频", { exact: true }).click());
   await expect(page.getByRole("complementary", { name: "音频压缩" })).toBeVisible();
   await page.evaluate(async () => {
     const url = performance.getEntriesByType("resource").map(r => r.name).find(u => new URL(u).pathname === "/src/lib/api.ts");
@@ -232,7 +237,7 @@ test("lossless audio checks precision, survives pane changes and clears only aud
   await captureAudioJobs(page);
   const nav = page.locator(".nav__item");
   await expect(nav.nth(1)).toHaveAccessibleName("Audio");
-  await nav.nth(1).click();
+  await switchDropTarget(page, () => nav.nth(1).click());
   await expect(page.locator(".drop")).toContainText("Add folder");
   await page.setViewportSize({ width: 390, height: 844 });
   await page.evaluate(() => window.__fe.getState().dropHandler?.(["/samples/input.mp4"]));
@@ -272,7 +277,7 @@ test("lossless audio checks precision, survives pane changes and clears only aud
 test("integer multichannel audio offers FLAC and Apple Lossless without stereo downmix", async ({ page }) => {
   await open(page);
   await captureAudioJobs(page);
-  await page.locator(".nav__item").nth(1).click();
+  await switchDropTarget(page, () => page.locator(".nav__item").nth(1).click());
   await page.evaluate(async () => {
     const url = performance.getEntriesByType("resource").map(r => r.name).find(u => new URL(u).pathname === "/src/lib/api.ts");
     const { api } = await import(url!);

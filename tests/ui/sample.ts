@@ -1,6 +1,21 @@
 import type { Page } from "@playwright/test";
 import type { MediaInfo } from "../../src/lib/types";
 
+// Navigation updates the view before React installs its drop handler.
+// Never deliver the fixture to the previous page while effects flush.
+export async function switchDropTarget(page: Page, click: () => Promise<void>) {
+  const previous = await page.evaluateHandle(() => window.__fe.getState().dropHandler);
+  try {
+    await click();
+    await page.waitForFunction(old => {
+      const handler = window.__fe.getState().dropHandler;
+      return !!handler && handler !== old;
+    }, previous);
+  } finally {
+    await previous.dispose();
+  }
+}
+
 export async function loadSample(page: Page) {
   const media: MediaInfo = {
     path: "/samples/input.mp4", size: 123456, formatName: "mov,mp4", formatLongName: "MP4",
