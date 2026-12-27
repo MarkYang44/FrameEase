@@ -354,6 +354,15 @@
   .encoder-list .muted { display: block; }
   .trial-controls { flex-direction: column; align-items: stretch; }
   .trial-controls > .field:first-child { max-width: 100%; }
+  .trial-controls .grow, .trial-controls:first-child > .field { flex: auto; }
+  .trial-table th span { display: block; }
+  .trial-table :is(td,th) { vertical-align: middle; }
+  .trial-table tr > :last-child { padding-right: 0; }
+  .suggestions .btn { width: 100%; }
+  .metric-grid { display: grid; grid-template-columns: repeat(2, var(--grid-main)); }
+  .metric-grid .metric { padding: var(--space-8); }
+  .trial-scores { grid-column: 1 / -1; gap: var(--space-4) var(--space-12); }
+  .trial-scores > .muted { flex-basis: 100%; }
   .summary { padding-bottom: var(--space-24); }
   .seg__opt { font-size: var(--fs-xs); min-height: var(--touch); }
   .drop { padding: var(--space-16); }

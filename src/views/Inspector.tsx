@@ -3,17 +3,10 @@ import { toast } from "sonner";
 import { api, pickPaths, pickSavePath } from "../lib/api";
 import { bytes, codecLabel, fileName } from "../lib/format";
 import { notice, presetName, t } from "../lib/i18n";
+import { LEVELS, minimumSavings, qualityPreset, savingsEligible } from "../lib/video";
 import { offerAac, useStore } from "../lib/store";
-import type { AudioCodec, JobSettings, Rotate, Speed, VideoCodec, VideoMode } from "../lib/types";
+import type { AudioCodec, Rotate, Speed, VideoCodec, VideoMode } from "../lib/types";
 import { Button, Check, Disclosure, Field, Menu, Segmented, Slider, Tooltip } from "../components/ui";
-
-const LEVELS = { high: 25, balanced: 50, small: 75 } as const;
-
-function qualityPreset(s: JobSettings): string {
-  if (s.video.rate.kind !== "level") return "custom";
-  const hit = Object.entries(LEVELS).find(([, v]) => v === s.video.level);
-  return hit ? hit[0] : "custom";
-}
 
 export function Inspector() {
   const settings = useStore((st) => st.settings);
@@ -113,6 +106,14 @@ export function Inspector() {
                   {t("speed.uses", { label: choice.label })} ({choice.hardware ? t("speed.hardware") : t("speed.cpuThreads", { n: status?.threadsPerJob ?? "—" })})
                 </p>
               )
+            )}
+            {lossy && choice?.hardware && (
+              <>
+                <Check checked={v.cpuRetry} onChange={(on) => update((x) => void (x.video.cpuRetry = on))}>
+                  {t("speed.cpuRetry")}
+                </Check>
+                {v.cpuRetry && <p className="ins__explain">{t("speed.cpuRetryHint")}</p>}
+              </>
             )}
           </div>
         )}
@@ -523,6 +524,19 @@ function OutputGroup() {
           />
         </div>
       </div>
+      {savingsEligible(s) && (
+        <>
+          <Check checked={s.video.minSavings != null} onChange={(on) => update((x) => void (x.video.minSavings = on ? 10 : null))}>
+            {t("out.savings")}
+          </Check>
+          {s.video.minSavings != null && (
+            <Field label={t("out.minimum")} aside={<strong>{s.video.minSavings}%</strong>} hint={t("out.savingsHint")}>
+              <Slider label={t("out.minimum")} min={0} max={99} value={s.video.minSavings}
+                onChange={(min) => update((x) => void (x.video.minSavings = min))} />
+            </Field>
+          )}
+        </>
+      )}
     </div>
   );
 }
@@ -715,6 +729,7 @@ function Summary() {
   const staged = useStore((st) => st.staged);
   const v = s.video;
   const q = choice?.quality;
+  const min = minimumSavings(s);
   const estimates = staged.map((x) => x.preview?.summary).filter(Boolean);
   const reliable = estimates.length > 0 && estimates.every((e) => e!.estReliability !== "unknown" && e!.estSize);
   const total = reliable ? estimates.reduce((a, e) => a + (e!.estSize ?? 0), 0) : null;
@@ -733,7 +748,7 @@ function Summary() {
       <div className="ins__label">{t("ins.summary")}</div>
       <div className="summary__line">
         <ShieldCheck size={14} className="ok-text" />
-        <span>{t("sum.keepSource")}</span>
+        <span>{min != null ? t("sum.minimum", { min }) : t("sum.keepSource")}</span>
       </div>
       <div className="summary__line">
         <FileVideo2 size={14} />

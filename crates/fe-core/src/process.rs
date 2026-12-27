@@ -201,6 +201,37 @@ pub fn display_command(program: &Path, args: &[String]) -> String {
     std::iter::once(q(&program.to_string_lossy())).chain(args.iter().map(|a| q(a))).collect::<Vec<_>>().join(" ")
 }
 
+/// Materialise the plan's subtitle inputs for both trials and queued jobs.
+pub(crate) async fn prepare(
+    ff: &crate::tools::FfmpegPaths, steps: &[crate::plan::Prep], input: &Path,
+    work_dir: &Path, log_path: Option<&Path>, cancel: &tokio_util::sync::CancellationToken,
+) -> Result<(), String> {
+    use crate::plan::Prep;
+    for step in steps {
+        if cancel.is_cancelled() { return Err("cancelled".into()); }
+        match step {
+            Prep::CopyFile { from, to } => {
+                std::fs::copy(from, to).map_err(|e| e.to_string())?;
+            }
+            Prep::ExtractSubtitle { stream_index, to } => {
+                let args: Vec<String> = vec![
+                    "-hide_banner".into(), "-nostdin".into(), "-v".into(), "error".into(), "-y".into(), "-i".into(),
+                    crate::media::ff_path(input), "-map".into(), format!("0:{stream_index}"), "-c:s".into(), "ass".into(),
+                    crate::media::ff_path(to),
+                ];
+                let opts = RunOptions { program: &ff.ffmpeg, args: &args, cwd: Some(work_dir), log_path, stall_limit: None };
+                match run_ffmpeg(opts, cancel, |_| {}, |_| {}).await {
+                    Ok(Outcome::Success) => {}
+                    Ok(Outcome::Cancelled) => return Err("cancelled".into()),
+                    Ok(Outcome::Failed { tail, .. } | Outcome::Stalled { tail }) => return Err(tail.join("\n")),
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Run FFmpeg with `-progress pipe:1`, streaming progress until exit or cancellation.
 /// Cancellation kills the process; the caller deletes any partial output.
 pub async fn run_ffmpeg(

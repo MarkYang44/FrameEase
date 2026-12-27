@@ -17,6 +17,7 @@ import type {
   ProbeEntry,
   QueueStatus,
   ScanResult,
+  TrialMode,
   TrialResult,
   Job,
 } from "./types";
@@ -114,9 +115,9 @@ export const api = {
   presetDelete: (id: string) => call<void>("preset_delete", { id }),
   presetExport: (id: string, path: string) => call<void>("preset_export", { id, path }),
   presetImport: (path: string) => call<Preset>("preset_import", { path, defaultName: t("preset.importDefault") }),
-  trialRun: (args: { path: string; settings: JobSettings; start: number; duration: number; metrics: boolean }) =>
+  trialRun: (args: { path: string; settings: JobSettings; start: number; duration: number; metrics: boolean; mode: TrialMode; requestId: number }) =>
     call<TrialResult>("trial_run", { args }),
-  trialCancel: () => call<void>("trial_cancel"),
+  trialCancel: (requestId: number) => call<void>("trial_cancel", { requestId }),
   extractFrame: (path: string, time: number, maxWidth: number, tag: string) =>
     call<string>("extract_frame", { path, time, maxWidth, tag }),
   keyframes: (path: string) => call<number[]>("keyframes", { path }),

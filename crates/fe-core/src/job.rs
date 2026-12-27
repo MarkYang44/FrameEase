@@ -21,6 +21,8 @@ pub enum JobState {
     Muxing,
     Verifying,
     Done,
+    /// Verified but below the requested savings threshold. No output committed.
+    Skipped,
     Cancelled,
     Failed,
 }
@@ -32,7 +34,7 @@ impl JobState {
     }
 
     pub fn is_terminal(self) -> bool {
-        matches!(self, JobState::Done | JobState::Cancelled | JobState::Failed)
+        matches!(self, JobState::Done | JobState::Skipped | JobState::Cancelled | JobState::Failed)
     }
 
     pub fn can_transition_to(self, next: JobState) -> bool {
@@ -45,9 +47,9 @@ impl JobState {
             Probing => matches!(next, Encoding | Muxing | NeedsInput | Failed | Cancelled | Waiting),
             Encoding => matches!(next, Muxing | Verifying | Failed | Cancelled | Waiting),
             Muxing => matches!(next, Verifying | Failed | Cancelled | Waiting),
-            Verifying => matches!(next, Done | Failed | Cancelled | Waiting),
+            Verifying => matches!(next, Done | Skipped | Failed | Cancelled | Waiting),
             // A verified result is never re-run; "process again" creates a new job.
-            Done => false,
+            Done | Skipped => false,
             Failed | Cancelled => matches!(next, Waiting),
         }
     }
@@ -206,6 +208,12 @@ pub struct Job {
     pub error: Option<JobError>,
     pub verify: Option<VerifyReport>,
     pub attempts: u32,
+    /// Prior hardware attempt retained across a software retry and app restart.
+    #[serde(default)]
+    pub gpu_failure: Option<JobError>,
+    /// Computed on load and after a failure using the available CPU encoders.
+    #[serde(skip_deserializing)]
+    pub can_retry_cpu: bool,
     /// Set when the app stopped while this job was running; it restarts from the beginning.
     pub interrupted: bool,
     pub created_at: i64,
@@ -242,6 +250,8 @@ impl Job {
             error: None,
             verify: None,
             attempts: 0,
+            gpu_failure: None,
+            can_retry_cpu: false,
             interrupted: false,
             created_at: now_ms,
             started_at: None,
@@ -258,6 +268,7 @@ impl Job {
             return Err(InvalidTransition { from: self.state, to: next });
         }
         self.state = next;
+        self.can_retry_cpu = false;
         Ok(())
     }
 }

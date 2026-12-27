@@ -116,6 +116,15 @@ jobs:
           STATIC_VCRUNTIME: "true"
         run: bash scripts/ci-step.sh "Package" npx tauri build --config src-tauri/tauri.bundle.json
 
+      - name: Check macOS app signature and bundled tools
+        if: runner.os == 'macOS'
+        run: |
+          APP=target/release/bundle/macos/FrameEase.app
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          "$APP/Contents/Resources/ffmpeg/ffmpeg" -version
+          "$APP/Contents/Resources/ffmpeg/ffprobe" -version
+          test -x "$APP/Contents/Resources/ffmpeg/rife/frameease-rife"
+
       - name: Windows no-install ZIP
         if: runner.os == 'Windows'
         shell: bash

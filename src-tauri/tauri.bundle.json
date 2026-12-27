@@ -5,7 +5,8 @@
       "../docs/THIRD_PARTY_LICENSES.md": "THIRD_PARTY_LICENSES.md"
     },
     "macOS": {
-      "minimumSystemVersion": "26.0"
+      "minimumSystemVersion": "26.0",
+      "signingIdentity": "-"
     }
   }
 }

@@ -711,3 +711,172 @@ async fn lossless_audio_rejects_different_samples_even_if_format_matches() {
     let failed: Vec<_> = report.checks.iter().filter(|c| !c.ok).map(|c| c.name.as_str()).collect();
     assert_eq!(failed, ["audioSamples"]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn savings_guard_checks_verified_bytes_without_touching_originals_or_other_modes() {
+    let r = rig().await;
+    let source = media("h264_aac.mp4");
+    let original = std::fs::read(&source).unwrap();
+    let job = |mode, min, level| with(convert(source.clone(), VideoCodec::H264, mode, Container::Mp4, &r.out_dir()), |s| {
+        s.video.hw_decode = false;
+        s.video.min_savings = min;
+        s.video.level = level;
+    });
+    let ids = r.engine.enqueue(vec![
+        job(VideoMode::Lossy, Some(99), 25),
+        job(VideoMode::Lossy, None, 25),
+        job(VideoMode::Copy, Some(99), 50),
+        with(job(VideoMode::Lossy, Some(10), 100), |s| s.video.rate = RateControl::Bitrate { kbps: 160, two_pass: false }),
+        with(job(VideoMode::Lossy, Some(99), 25), |s| s.trim = Some(Trim { start: 0.5, end: Some(2.0) })),
+    ]);
+    let jobs = wait_terminal(&r.engine, &ids, T).await;
+    let skipped = &jobs[0];
+    assert_eq!(skipped.state, JobState::Skipped);
+    assert!(skipped.output.is_none() && skipped.planned_output.is_none() && skipped.error.is_none());
+    assert!(check_ok(skipped, "decode") && skipped.verify.as_ref().unwrap().ok);
+    assert!(skipped.warnings.iter().any(|w| w.code == "savingsNotMet"));
+    for j in &jobs[1..] { assert_done(j); }
+    assert_eq!(r.engine.status().failed, 0);
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    assert_eq!(walk(&r.out_dir()).len(), 4);
+    assert!(part_files(r.dir.path()).is_empty());
+    r.engine.shutdown().await;
+    assert!(std::fs::read_to_string(r.manifest()).unwrap().contains("已跳过"));
+    assert_eq!(r.engine.clear_finished(), 5);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hardware_failure_can_fall_back_once_and_still_verify_every_stream() {
+    // Advertise a vendor that cannot exist on this OS to induce a real
+    // encoder-open failure even on CI runners without a GPU.
+    let r = rig().await;
+    let gpu = if cfg!(target_os = "macos") { "h264_nvenc" } else { "h264_videotoolbox" };
+    let mut caps = capabilities().await;
+    caps.encoders.retain(|e| e.name != gpu);
+    caps.encoders.push(fe_core::caps::EncoderCaps {
+        name: gpu.into(), hardware: true, usable: true, quality_mode: true, pix_fmts: vec!["yuv420p".into()], error: None,
+    });
+    r.engine.set_caps(caps);
+    let job = |retry| with(convert(media("h264_aac.mp4"), VideoCodec::H264, VideoMode::Lossy, Container::Mp4, &r.out_dir()), |s| {
+        s.video.encoder = Some(gpu.into());
+        s.video.speed = Speed::Gpu;
+        s.video.cpu_retry = retry;
+        s.video.rate = RateControl::Native { value: 30.0 };
+    });
+    let ids = r.engine.enqueue(vec![job(true), job(false)]);
+    let jobs = wait_terminal(&r.engine, &ids, T).await;
+    assert_done(&jobs[0]);
+    assert_eq!(jobs[0].attempts, 2);
+    assert_eq!(jobs[0].plan.as_ref().unwrap().encoder.as_deref(), Some("libx264"));
+    assert!(jobs[0].gpu_failure.is_some());
+    assert!(check_ok(&jobs[0], "decode") && check_ok(&jobs[0], "streamCopy:1"));
+    let JobSpec::Convert { settings, .. } = &jobs[0].spec else { panic!() };
+    assert_eq!(settings.video.rate, RateControl::Level);
+    assert!(!settings.video.hw_decode);
+    assert_eq!(jobs[1].state, JobState::Failed);
+    assert_eq!(jobs[1].attempts, 1);
+    wait_until(&r.engine, &ids[1], T, |j| j.can_retry_cpu).await;
+    assert!(r.engine.resolve(&ids[1], "retryCpu"));
+    let retried = wait_terminal(&r.engine, &ids[1..], T).await.remove(0);
+    assert_done(&retried);
+    assert_eq!(retried.attempts, 2);
+    assert!(!retried.can_retry_cpu);
+    assert!(!r.engine.resolve(&ids[1], "retryCpu"));
+    assert!(part_files(r.dir.path()).is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn bad_hardware_output_is_discarded_before_reencoding_and_verifying_on_cpu() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut ff = ffmpeg();
+    let wrapper = dir.path().join("simulate-bad-video");
+    // Simulate a GPU which reports success but produces the wrong dimensions.
+    // All probes, comparisons, verification and the CPU retry use real FFmpeg.
+    std::os::unix::fs::symlink(&ff.ffmpeg, dir.path().join("real-ffmpeg")).unwrap();
+    std::os::unix::fs::symlink(media("h264_aac.mp4"), dir.path().join("test.mp4")).unwrap();
+    std::fs::write(&wrapper, r#"#!/bin/sh
+here=$(dirname "$0")
+case " $* " in
+  *" h264_videotoolbox "*)
+    for last in "$@"; do :; done
+    exec "$here/real-ffmpeg" -v error -n -i "$here/test.mp4" -vf scale=320:180 -c:v libx264 -c:a copy -f mp4 "$last"
+    ;;
+  *) exec "$here/real-ffmpeg" "$@" ;;
+esac
+"#).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    ff.ffmpeg = wrapper;
+    let mut caps = capabilities().await;
+    caps.encoders.retain(|e| e.name != "h264_videotoolbox");
+    caps.encoders.push(fe_core::caps::EncoderCaps {
+        name: "h264_videotoolbox".into(), hardware: true, usable: true, quality_mode: true,
+        pix_fmts: vec!["yuv420p".into()], error: None,
+    });
+    let engine = fe_core::engine::Engine::start(config(dir.path(), ff), caps, Arc::new(Collect::default())).await;
+    let output_dir = dir.path().join("out");
+    let spec = with(convert(media("h264_aac.mp4"), VideoCodec::H264, VideoMode::Lossy, Container::Mp4, &output_dir), |s| {
+        s.video.encoder = Some("h264_videotoolbox".into());
+        s.video.cpu_retry = true;
+    });
+    let ids = engine.enqueue(vec![spec]);
+    let j = wait_terminal(&engine, &ids, T).await.remove(0);
+    assert_done(&j);
+    let previous = j.gpu_failure.as_ref().unwrap();
+    assert_eq!(previous.stage, JobState::Verifying);
+    assert!(previous.notice.params["checks"].contains("dimensions"));
+    assert_eq!(j.attempts, 2);
+    assert!(check_ok(&j, "dimensions") && check_ok(&j, "decode") && check_ok(&j, "streamCopy:1"));
+    assert_eq!(walk(&output_dir).len(), 1);
+    engine.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn previous_queue_files_stay_opt_in_and_offer_manual_recovery_after_restart() {
+    use fe_core::job::{Job, JobError, Notice, PlanSummary};
+    let dir = tempfile::tempdir().unwrap();
+    let spec = convert(media("h264_aac.mp4"), VideoCodec::H264, VideoMode::Lossy, Container::Mp4, &dir.path().join("out"));
+    let mut failed = Job::new("12345678-0000-0000-0000-000000000000".into(), spec, 1);
+    failed.state = JobState::Failed;
+    failed.attempts = 1;
+    failed.plan = Some(PlanSummary { hw: true, encoder: Some("h264_videotoolbox".into()), ..Default::default() });
+    failed.error = Some(JobError {
+        notice: Notice::new("verifyFailed").with("checks", "decode"),
+        stage: JobState::Verifying,
+        detail: None,
+    });
+    let id = failed.id.clone();
+    let mut old = serde_json::to_value(QueueFile { version: QUEUE_VERSION, paused: true, jobs: vec![failed] }).unwrap();
+    let old_job = &mut old["jobs"][0];
+    for field in ["gpuFailure", "canRetryCpu"] {
+        old_job.as_object_mut().unwrap().remove(field).unwrap();
+    }
+    for field in ["cpuRetry", "minSavings"] {
+        old_job["spec"]["settings"]["video"].as_object_mut().unwrap().remove(field).unwrap();
+    }
+    store::save_atomic(&dir.path().join("data/queue.json"), &serde_json::to_vec(&old).unwrap()).unwrap();
+    let engine = fe_core::engine::Engine::start(config(dir.path(), ffmpeg()), capabilities().await,
+        std::sync::Arc::new(Collect::default())).await;
+    let loaded = engine.job(&id).unwrap();
+    assert_eq!(loaded.state, JobState::Failed);
+    assert!(loaded.can_retry_cpu);
+    let JobSpec::Convert {settings, ..} = loaded.spec else {panic!()};
+    assert!(!settings.video.cpu_retry && settings.video.min_savings.is_none());
+    assert!(engine.resolve(&id, "retryCpu"));
+    assert!(engine.status().paused);
+    assert_eq!(engine.job(&id).unwrap().state, JobState::Waiting);
+    engine.shutdown().await;
+    let engine = fe_core::engine::Engine::start(config(dir.path(), ffmpeg()), capabilities().await,
+        std::sync::Arc::new(Collect::default())).await;
+    assert!(engine.status().paused);
+    assert!(engine.job(&id).unwrap().gpu_failure.is_some());
+    engine.set_paused(false);
+    let j = wait_terminal(&engine, &[id], T).await.remove(0);
+    assert_done(&j);
+    assert_eq!(j.attempts, 2);
+    assert!(check_ok(&j, "decode"));
+    engine.shutdown().await;
+}

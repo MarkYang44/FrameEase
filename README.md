@@ -12,7 +12,7 @@ Compress a batch, compare a short trial, trim a clip, or reorganize tracks. Fram
 ![macOS and Windows](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-555)
 [![MIT License](https://img.shields.io/badge/license-MIT-3457D5)](LICENSE)
 
-[Download v0.1.6](https://github.com/MarkYang44/FrameEase/releases/tag/v0.1.6) · [Quick start](#quick-start) · [Development](#development) · [Documentation](#documentation)
+[Download v0.1.7](https://github.com/MarkYang44/FrameEase/releases/tag/v0.1.7) · [Quick start](#quick-start) · [Development](#development) · [Documentation](#documentation)
 
 ## Overview
 
@@ -41,7 +41,8 @@ Browser previews with synthetic queue data, captured from the current interface.
 | **AI interpolation** | In lossy mode, select **RIFE AI interpolation** and choose 30 or 60 fps (default). Use single-pass encoding with progressive, limited-range 8-bit SDR YUV 4:2:0 footage. The worker uses RIFE v4.6, detects repeated frames and avoids blending across detected cuts. Preview fast motion for artifacts before queuing. |
 | **Lossless encoding** | Enable only encoder/pixel-format combinations that pass self-tests, then compare every decoded output frame with the source. FFV1 archival output uses MKV. |
 | **Stream copy** | Remux or select tracks without re-encoding. Copied tracks are checked by their data hashes. |
-| **Trial encode** | Encode a short segment, compare images, and inspect available PSNR, SSIM, or VMAF metrics. Size estimates describe the selected segment only. |
+| **Trial encode** | Pick a scene or sample three parts of the video. Compare frames and measured quality, estimate total size and encode time, or try three quality presets. |
+| **Batch safeguards** | Set a minimum space saving for verified outputs or let eligible GPU jobs retry once on the CPU. Both options start off. |
 | **Trim and manage tracks** | Keyframe-based fast trimming or precise re-encoded trimming; merge audio/subtitles and extract individual tracks. |
 | **Batch queue** | Files, folders, drag and drop, optional recursive scanning, per-job settings, reordering, pause, cancel, retry, and restart recovery. |
 | **Inspect and reuse** | Detailed media information, copyable reports, built-in presets, and custom preset import/export. |
@@ -88,6 +89,17 @@ Switch language at **Settings → Appearance → Language**. Use **Trim**, **Tra
 | `⌘/Ctrl + Shift + O` | Add a folder |
 | `⌘/Ctrl + ,` | Open settings |
 | `⌘/Ctrl + Enter` | Start staged files from Convert |
+
+### Picking a quality setting
+
+In **Trial encode**, use **Single** for a difficult scene or **Sampled** to spread 5, 10 or 20 seconds across the beginning, middle and end. Short clips use their full length. Target-size trials use the bitrate budget of the entire job, including audio. Estimates depend on the scenes sampled and exclude verification time.
+
+**Suggest** tests three quality presets on the selected file. It picks the smallest estimate that scores at least 93 VMAF in every sample, falling back to 0.96 SSIM when VMAF is unavailable. If none qualify, it flags the closest match. Review the frames before applying the setting to all staged files. Queued jobs keep their settings. Suggestions are available for lossy SDR quality modes without cropping, rotation, frame-rate changes, RIFE or burned-in subtitles.
+
+### Keeping useful results
+
+- **Minimum savings** starts at 10% when enabled. Set it to 0% to skip larger outputs. FrameEase checks the actual file size after verification and discards only its temporary output when the goal is missed. This applies to full-length lossy video conversions, excluding RIFE and incomplete sources.
+- For eligible hardware encoding or video verification failures, choose **Retry on CPU** or enable one automatic retry. This restarts the job with the same codec in software, retains the original error and runs verification again.
 
 ## Processing limits
 

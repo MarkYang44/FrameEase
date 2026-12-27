@@ -8,11 +8,11 @@ use crate::job::{Notice, PlanSummary};
 use crate::media::{self, ff_path};
 use crate::plan::{self, PlanEnv, PlanError};
 use crate::process::{self, Outcome, RunOptions};
-use crate::settings::{IncompatiblePolicy, SubtitleMode, Trim, VideoMode};
+use crate::settings::{IncompatiblePolicy, RateControl, SubtitleMode, Trim, VideoMode};
 use crate::tools::FfmpegPaths;
-use std::time::Instant;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Clone)]
@@ -24,24 +24,71 @@ pub struct TrialRequest {
     pub metrics: bool,
 }
 
+/// Trial actions share one media probe and a cancellable workspace. The time
+/// budget is per setting, split evenly across the source for distributed trials.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TrialMode {
+    #[default]
+    Single,
+    Multi,
+    Recommend,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Sample {
+    pub output: PathBuf,
+    pub start: f64,
+    pub duration: f64,
+    pub bytes: u64,
+    pub encode_secs: f64,
+    pub psnr: Option<f64>,
+    pub ssim: Option<f64>,
+    pub vmaf: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Candidate {
+    pub level: u8,
+    pub quality: String,
+    pub est_full_bytes: u64,
+    pub est_encode_secs: f64,
+    /// The weakest measured segment, not the mean.
+    pub score: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Recommendation {
+    pub level: u8,
+    pub metric: &'static str,
+    pub threshold: f64,
+    pub quality_met: bool,
+    pub candidates: Vec<Candidate>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrialResult {
     pub output: PathBuf,
     pub start: f64,
+    /// Combined length and cost of all samples at the selected setting.
     pub segment_secs: f64,
     pub encode_secs: f64,
     pub bytes: u64,
-    /// Size of the same span of the source (from its average bitrate).
     pub source_segment_bytes: Option<u64>,
-    /// Linear extrapolation to the full length; an estimate only.
     pub est_full_bytes: Option<u64>,
+    pub est_encode_secs: Option<f64>,
     pub speed: Option<f64>,
     pub psnr: Option<f64>,
     pub ssim: Option<f64>,
     pub vmaf: Option<f64>,
     pub summary: PlanSummary,
     pub warnings: Vec<Notice>,
+    pub samples: Vec<Sample>,
+    pub recommendation: Option<Recommendation>,
 }
 
 #[derive(Debug)]
@@ -52,78 +99,179 @@ pub enum TrialError {
     Failed(String),
 }
 
+impl From<PlanError> for TrialError {
+    fn from(e: PlanError) -> Self {
+        match e {
+            PlanError::Blocked(issues) => Self::Rejected(issues[0].notice.clone()),
+            PlanError::NeedsSelfTest { encoder, pix_fmt } => Self::NeedsSelfTest { encoder, pix_fmt },
+        }
+    }
+}
+
+fn spans(mode: TrialMode, start: f64, budget: f64, total: Option<f64>) -> Vec<(f64, f64)> {
+    let budget = budget.clamp(1.0, 60.0);
+    let Some(total) = total else { return vec![(start.max(0.0), budget)]; };
+    let len = budget.min(total);
+    if mode == TrialMode::Single || total <= len || len < 3.0 {
+        return vec![(start.clamp(0.0, total - len), len)];
+    }
+    let duration = len / 3.0;
+    (0..3).map(|i| ((i as f64 + 0.5) * total / 3.0 - duration / 2.0, duration)).collect()
+}
+
 pub async fn run_trial(
-    ff: &FfmpegPaths,
-    caps: &Capabilities,
-    req: &TrialRequest,
-    work_dir: &Path,
-    cancel: &CancellationToken,
+    ff: &FfmpegPaths, caps: &Capabilities, req: &TrialRequest, work_dir: &Path, cancel: &CancellationToken,
 ) -> Result<TrialResult, TrialError> {
-    let media = media::probe(&ff.ffprobe, &req.input).await.map_err(|e| TrialError::Rejected(Notice::new(e.code())))?;
-    let total = media.duration.unwrap_or(0.0);
+    analyze(ff, caps, req, work_dir, cancel, TrialMode::Single, |_, _| {}).await
+}
+
+/// Progress counts samples (including alternative settings), not encoder passes.
+pub async fn analyze(
+    ff: &FfmpegPaths, caps: &Capabilities, req: &TrialRequest, work_dir: &Path,
+    cancel: &CancellationToken, mode: TrialMode, mut progress: impl FnMut(usize, usize),
+) -> Result<TrialResult, TrialError> {
+    if cancel.is_cancelled() { return Err(TrialError::Cancelled); }
+    let media = tokio::select! {
+        result = media::probe(&ff.ffprobe, &req.input) => result.map_err(|e| TrialError::Rejected(Notice::new(e.code())))?,
+        _ = cancel.cancelled() => return Err(TrialError::Cancelled),
+    };
     let mut s = req.settings.clone();
-    if s.video.mode == VideoMode::Copy {
-        return Err(TrialError::Rejected(Notice::new("trialCopyMode")));
+    let reject = |code| TrialError::Rejected(Notice::new(code));
+    if s.video.mode == VideoMode::Copy { return Err(reject("trialCopyMode")); }
+    let recommend = mode == TrialMode::Recommend;
+    let video = media.main_video().ok_or_else(|| reject("noVideoStream"))?;
+    let tf = &s.video.transforms;
+    // Scores are not meaningful when frame timing/content no longer matches.
+    let comparable = s.video.mode == VideoMode::Lossy && !tf.rife && tf.fps.is_none()
+        && tf.rotate.is_none() && tf.crop.is_none() && s.subtitles.mode != SubtitleMode::Burn
+        && video.hdr == media::HdrKind::Sdr;
+    if recommend && (!comparable || !matches!(s.video.rate, RateControl::Level | RateControl::Native { .. })) {
+        return Err(reject("trialNotComparable"));
     }
-    let mut seg = req.duration.clamp(1.0, 60.0);
-    if total > 0.0 {
-        seg = seg.min(total);
+    // Include audio in the estimate even when copying it needs a decision.
+    if s.audio.on_incompatible == IncompatiblePolicy::Ask {
+        s.audio.on_incompatible = IncompatiblePolicy::Transcode;
     }
-    let start = if total > 0.0 { req.start.clamp(0.0, (total - seg).max(0.0)) } else { req.start.max(0.0) };
-    s.trim = Some(Trim { start, end: Some(start + seg) });
     s.output.faststart = false;
     if s.subtitles.mode != SubtitleMode::Burn {
         s.subtitles.mode = SubtitleMode::None;
         s.subtitles.external.clear();
     }
-    // Include audio in the size estimate even when its copy would need a decision.
-    if s.audio.on_incompatible == IncompatiblePolicy::Ask {
-        s.audio.on_incompatible = IncompatiblePolicy::Transcode;
-    }
     std::fs::create_dir_all(work_dir).map_err(|e| TrialError::Failed(e.to_string()))?;
-    let out = work_dir.join(format!("trial.{}", s.output.container.ext()));
-    let _ = std::fs::remove_file(&out);
-    let env = PlanEnv { caps, threads: caps.cpu.logical.max(1), temp_output: &out, work_dir, keyframes: None };
-    let plan = match plan::plan_convert(&s, &media, &env) {
-        Ok(p) => p,
-        Err(PlanError::Blocked(issues)) => return Err(TrialError::Rejected(issues[0].notice.clone())),
-        Err(PlanError::NeedsSelfTest { encoder, pix_fmt }) => return Err(TrialError::NeedsSelfTest { encoder, pix_fmt }),
-    };
-    let started = Instant::now();
-    for pass in &plan.passes {
-        let opts = RunOptions { program: &ff.ffmpeg, args: &pass.args, cwd: Some(work_dir), log_path: None, stall_limit: None };
-        match process::run_pass(opts, plan.rife.as_ref(), cancel, |_| {}, |_| {}).await {
-            Ok(Outcome::Success) => {}
-            Ok(Outcome::Cancelled) => return Err(TrialError::Cancelled),
-            Ok(Outcome::Failed { tail, .. } | Outcome::Stalled { tail }) => return Err(TrialError::Failed(tail.join("\n"))),
-            Err(e) => return Err(TrialError::Failed(e.to_string())),
-        }
+    let output = work_dir.join("preview");
+    let env = PlanEnv { caps, threads: caps.cpu.logical.max(1), temp_output: &output, work_dir, keyframes: None };
+    // Resolve the original job *before* applying a sampling trim. This includes
+    // its audio budget, actual readable duration and any requested trim.
+    let full = plan::plan_convert(&s, &media, &env)?;
+    let total = full.duration.filter(|d| d.is_finite() && *d > 0.0);
+    if mode != TrialMode::Single && total.is_none() { return Err(reject("trialDurationUnknown")); }
+    if let RateControl::TargetSize { two_pass, .. } = s.video.rate
+        && let Some(kbps) = full.video_kbps
+    {
+        s.video.rate = RateControl::Bitrate { kbps, two_pass };
     }
-    let encode_secs = started.elapsed().as_secs_f64();
-    let bytes = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
-    let (psnr, ssim, vmaf) = if req.metrics && plan.rife.is_none() && !plan.summary.lossless {
-        metrics(ff, caps, &media, &plan, start, seg, &out, cancel).await
-    } else {
-        (None, None, None)
-    };
-    Ok(TrialResult {
-        output: out,
-        start,
-        segment_secs: seg,
-        encode_secs,
-        bytes,
-        source_segment_bytes: media
-            .bit_rate
-            .map(|b| (b as f64 / 8.0 * seg) as u64)
-            .or_else(|| (total > 0.0).then(|| (media.size as f64 * seg / total) as u64)),
-        est_full_bytes: (total > seg).then(|| (bytes as f64 * total / seg) as u64),
-        speed: (encode_secs > 0.0).then(|| seg / encode_secs),
-        psnr,
-        ssim,
-        vmaf,
-        summary: plan.summary,
-        warnings: plan.warnings,
-    })
+    let offset = s.trim.map_or(0.0, |t| t.start);
+    let spans = spans(mode, req.start, req.duration, total);
+    let levels: &[u8] = if recommend { &[25, 50, 75] } else { &[s.video.level] };
+    let total_work = spans.len() * levels.len();
+    let mut trials = Vec::with_capacity(levels.len());
+    let mut step = 0;
+    for (index, &level) in levels.iter().enumerate() {
+        let mut settings = s.clone();
+        let mut summary = full.summary.clone();
+        if recommend {
+            settings.video.level = level;
+            settings.video.rate = RateControl::Level;
+            summary = plan::plan_convert(&settings, &media, &env)?.summary;
+        }
+        let mut samples = Vec::with_capacity(spans.len());
+        for (part, &(at, duration)) in spans.iter().enumerate() {
+            if cancel.is_cancelled() { return Err(TrialError::Cancelled); }
+            progress(step, total_work);
+            if cancel.is_cancelled() { return Err(TrialError::Cancelled); }
+            let start = offset + at;
+            settings.trim = Some(Trim { start, end: Some(start + duration) });
+            let out = work_dir.join(format!("trial-{index}-{part}.{}", settings.output.container.ext()));
+            let _ = std::fs::remove_file(&out);
+            let env = PlanEnv { temp_output: &out, ..env };
+            let plan = plan::plan_convert(&settings, &media, &env)?;
+            if step == 0 {
+                process::prepare(ff, &plan.prep, &media.path, work_dir, None, cancel).await
+                    .map_err(|e| if cancel.is_cancelled() { TrialError::Cancelled } else { TrialError::Failed(e) })?;
+            }
+            let started = Instant::now();
+            for pass in &plan.passes {
+                let opts = RunOptions { program: &ff.ffmpeg, args: &pass.args, cwd: Some(work_dir), log_path: None, stall_limit: None };
+                match process::run_pass(opts, plan.rife.as_ref(), cancel, |_| {}, |_| {}).await {
+                    Ok(Outcome::Success) => {}
+                    Ok(Outcome::Cancelled) => return Err(TrialError::Cancelled),
+                    Ok(Outcome::Failed { tail, .. } | Outcome::Stalled { tail }) => return Err(TrialError::Failed(tail.join("\n"))),
+                    Err(e) => return Err(TrialError::Failed(e.to_string())),
+                }
+            }
+            let encode_secs = started.elapsed().as_secs_f64();
+            let bytes = std::fs::metadata(&out).map_err(|e| TrialError::Failed(e.to_string()))?.len();
+            if bytes == 0 { return Err(reject("trialEmpty")); }
+            let (psnr, ssim, vmaf) = if comparable && (req.metrics || recommend) {
+                metrics(ff, caps, &media, &plan, start, duration, &out, cancel).await
+            } else {
+                (None, None, None)
+            };
+            if cancel.is_cancelled() { return Err(TrialError::Cancelled); }
+            samples.push(Sample { output: out, start, duration, bytes, encode_secs, psnr, ssim, vmaf });
+            step += 1;
+        }
+        let segment_secs: f64 = samples.iter().map(|p| p.duration).sum();
+        let encode_secs: f64 = samples.iter().map(|p| p.encode_secs).sum();
+        let bytes = samples.iter().map(|p| p.bytes).sum::<u64>();
+        let mean = |field: fn(&Sample) -> Option<f64>| {
+            samples.iter().map(field).sum::<Option<f64>>().map(|sum| sum / samples.len() as f64)
+        };
+        trials.push(TrialResult {
+            output: samples[0].output.clone(), start: samples[0].start, segment_secs, encode_secs, bytes,
+            source_segment_bytes: media.duration.filter(|&d| d > 0.0).map(|d| (media.size as f64 * segment_secs / d) as u64),
+            est_full_bytes: total.map(|d| (bytes as f64 * d / segment_secs).round() as u64),
+            est_encode_secs: total.map(|d| encode_secs * d / segment_secs),
+            speed: (encode_secs > 0.0).then(|| segment_secs / encode_secs),
+            psnr: mean(|p| p.psnr), ssim: mean(|p| p.ssim), vmaf: mean(|p| p.vmaf),
+            summary, warnings: full.warnings.clone(), samples, recommendation: None,
+        });
+    }
+    progress(step, total_work);
+    if !recommend { return Ok(trials.remove(0)); }
+    let vmaf = trials.iter().all(|t| t.vmaf.is_some());
+    let (metric, threshold) = if vmaf { ("VMAF", 93.0) } else { ("SSIM", 0.96) };
+    let mut candidates = Vec::new();
+    for (trial, &level) in trials.iter().zip(levels) {
+        let score = trial.samples.iter().map(|x| if vmaf { x.vmaf } else { x.ssim })
+            .try_fold(f64::INFINITY, |m, s| s.map(|s| m.min(s)))
+            .ok_or_else(|| reject("trialNoMetrics"))?;
+        candidates.push(Candidate {
+            level, quality: trial.summary.quality.clone().unwrap_or_default(),
+            est_full_bytes: trial.est_full_bytes.unwrap(), est_encode_secs: trial.est_encode_secs.unwrap(), score,
+        });
+    }
+    let best = best_candidate(&candidates, threshold);
+    let mut selected = trials.remove(best);
+    for other in trials {
+        for sample in other.samples { let _ = std::fs::remove_file(sample.output); }
+    }
+    selected.recommendation = Some(Recommendation {
+        level: candidates[best].level, metric, threshold, quality_met: candidates[best].score >= threshold, candidates,
+    });
+    Ok(selected)
+}
+
+/// Prefer the smallest output that clears the floor in *every* segment.
+/// If none qualify, show the best measured quality with an explicit warning.
+fn best_candidate(options: &[Candidate], threshold: f64) -> usize {
+    options.iter().enumerate().min_by(|(_, a), (_, b)| {
+        if a.score >= threshold && b.score >= threshold {
+            a.est_full_bytes.cmp(&b.est_full_bytes).then_with(|| b.score.total_cmp(&a.score))
+        } else {
+            b.score.total_cmp(&a.score).then_with(|| a.est_full_bytes.cmp(&b.est_full_bytes))
+        }
+    }).unwrap().0
 }
 
 fn number_after(text: &str, marker: &str, key: &str) -> Option<f64> {
@@ -149,45 +297,79 @@ async fn metrics(
     let (w, h) = v.display_dims();
     let fmt = if v.bit_depth.unwrap_or(8) > 8 { "yuv420p10le" } else { "yuv420p" };
     let scale = if (ev.width, ev.height) != (w, h) { format!("scale={w}:{h}:flags=bicubic,") } else { String::new() };
-    let vmaf = caps.has_filter("libvmaf");
-    let n = if vmaf { 3 } else { 2 };
-    let mut graph = format!(
-        "[0:v]setpts=PTS-STARTPTS,format={fmt},split={n}[r1][r2]{r3};[1:v]setpts=PTS-STARTPTS,{scale}format={fmt},split={n}[d1][d2]{d3};[d1][r1]psnr[o1];[d2][r2]ssim[o2]",
-        r3 = if vmaf { "[r3]" } else { "" },
-        d3 = if vmaf { "[d3]" } else { "" },
-    );
-    if vmaf {
-        graph.push_str(&format!(";[d3][r3]libvmaf=n_threads={}[o3]", caps.cpu.logical.max(1)));
+    // Some builds advertise libvmaf even if the model cannot be loaded.
+    // Re-run the measurements without it rather than guessing a score.
+    let mut vmaf = caps.has_filter("libvmaf");
+    loop {
+        if cancel.is_cancelled() { return (None, None, None); }
+        let video_index = v.index;
+        let n = if vmaf { 3 } else { 2 };
+        let mut graph = format!(
+            "[0:{video_index}]setpts=PTS-STARTPTS,format={fmt},split={n}[r1][r2]{r3};[1:v]setpts=PTS-STARTPTS,{scale}format={fmt},split={n}[d1][d2]{d3};[d1][r1]psnr[o1];[d2][r2]ssim[o2]",
+            r3 = if vmaf { "[r3]" } else { "" },
+            d3 = if vmaf { "[d3]" } else { "" },
+        );
+        if vmaf {
+            graph.push_str(&format!(";[d3][r3]libvmaf=n_threads={}[o3]", caps.cpu.logical.max(1)));
+        }
+        let (ss, t) = (format!("{start:.3}"), format!("{seg:.3}"));
+        let (src, dst) = (ff_path(&media.path), ff_path(out));
+        let mut args: Vec<&str> = vec!["-hide_banner", "-nostdin", "-v", "info", "-ss", &ss, "-t", &t, "-i", &src, "-i", &dst, "-filter_complex", &graph];
+        args.extend(["-map", "[o1]", "-f", "null", "-", "-map", "[o2]", "-f", "null", "-"]);
+        if vmaf {
+            args.extend(["-map", "[o3]", "-f", "null", "-"]);
+        }
+        let run = process::run_capture(&ff.ffmpeg, &args, std::time::Duration::from_secs(900));
+        let result = tokio::select! {
+            r = run => r,
+            _ = cancel.cancelled() => return (None, None, None),
+        };
+        let Ok(o) = result else { return (None, None, None) };
+        if !o.success() && vmaf {
+            vmaf = false;
+            continue;
+        }
+        if !o.success() { return (None, None, None); }
+        let text = &o.stderr;
+        return (
+            number_after(text, "PSNR", "average:").filter(|v| v.is_finite()),
+            number_after(text, "SSIM", "All:").filter(|v| v.is_finite()),
+            if vmaf { number_after(text, "VMAF", "score:").filter(|v| v.is_finite()) } else { None },
+        );
     }
-    let (ss, t) = (format!("{start:.3}"), format!("{seg:.3}"));
-    let (src, dst) = (ff_path(&media.path), ff_path(out));
-    let mut args: Vec<&str> = vec!["-hide_banner", "-nostdin", "-v", "info", "-ss", &ss, "-t", &t, "-i", &src, "-i", &dst, "-filter_complex", &graph];
-    args.extend(["-map", "[o1]", "-f", "null", "-", "-map", "[o2]", "-f", "null", "-"]);
-    if vmaf {
-        args.extend(["-map", "[o3]", "-f", "null", "-"]);
-    }
-    let run = process::run_capture(&ff.ffmpeg, &args, std::time::Duration::from_secs(900));
-    let out = tokio::select! {
-        r = run => r,
-        _ = cancel.cancelled() => return (None, None, None),
-    };
-    let Ok(o) = out else { return (None, None, None) };
-    let text = &o.stderr;
-    (
-        number_after(text, "PSNR", "average:").filter(|v| v.is_finite()),
-        number_after(text, "SSIM", "All:"),
-        if vmaf { number_after(text, "VMAF", "score:") } else { None },
-    )
 }
 
 /// One frame as PNG, scaled down to `max_width`, at `time` seconds (accurate seek).
 pub async fn extract_frame(ffmpeg: &Path, input: &Path, time: f64, max_width: u32, out: &Path) -> Result<(), String> {
     let (ss, vf) = (format!("{:.3}", time.max(0.0)), format!("scale='min({max_width},iw)':-2:flags=lanczos"));
     let (src, dst) = (ff_path(input), ff_path(out));
-    let args = ["-hide_banner", "-nostdin", "-v", "error", "-y", "-ss", &ss, "-i", &src, "-frames:v", "1", "-vf", &vf, "-update", "1", "-f", "image2", "-c:v", "png", &dst];
+    let args = ["-hide_banner", "-nostdin", "-v", "error", "-y", "-ss", &ss, "-i", &src, "-map", "0:V:0", "-frames:v", "1", "-vf", &vf, "-update", "1", "-f", "image2", "-c:v", "png", &dst];
     match process::run_capture(ffmpeg, &args, std::time::Duration::from_secs(120)).await {
         Ok(o) if o.success() && out.exists() => Ok(()),
         Ok(o) => Err(o.stderr_tail(3)),
         Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_clips_are_sampled_once_and_manual_ranges_are_clamped() {
+        assert_eq!(spans(TrialMode::Multi, 1.0, 10.0, Some(2.5)), vec![(0.0, 2.5)]);
+        assert_eq!(spans(TrialMode::Single, 29.0, 5.0, Some(30.0)), vec![(25.0, 5.0)]);
+        assert_eq!(spans(TrialMode::Multi, 0.0, 6.0, Some(30.0)), vec![(4.0, 2.0), (14.0, 2.0), (24.0, 2.0)]);
+    }
+
+    #[test]
+    fn weakest_scene_must_clear_the_floor_before_saving_space() {
+        let choice = |level, score, est_full_bytes| Candidate {
+            level, score, est_full_bytes, quality: String::new(), est_encode_secs: 1.0,
+        };
+        let options = [choice(25, 97.0, 1000), choice(50, 93.0, 750), choice(75, 88.0, 500)];
+        assert_eq!(best_candidate(&options, 93.0), 1);
+        assert_eq!(best_candidate(&options, 99.0), 0);
+        assert_eq!(best_candidate(&options, 85.0), 2);
     }
 }

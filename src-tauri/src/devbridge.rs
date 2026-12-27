@@ -169,8 +169,8 @@ async fn dispatch(app: &AppHandle, cmd: &str, a: Value) -> Result<Value, String>
         "presets_list" => to(c::presets_list(st()).await),
         "preset_save" => to(c::preset_save(st(), arg(&a, "name")?, arg(&a, "settings")?).await),
         "preset_delete" => to(c::preset_delete(st(), arg(&a, "id")?).await),
-        "trial_run" => to(c::trial_run(st(), arg(&a, "args")?).await),
-        "trial_cancel" => to(c::trial_cancel(st()).await),
+        "trial_run" => to(c::trial_run(app.clone(), st(), arg(&a, "args")?).await),
+        "trial_cancel" => to(c::trial_cancel(st(), arg(&a, "requestId")?).await),
         "extract_frame" => to(c::extract_frame(st(), arg(&a, "path")?, arg(&a, "time")?, arg(&a, "maxWidth")?, arg(&a, "tag")?).await),
         "keyframes" => to(c::keyframes(st(), arg(&a, "path")?).await),
         // Revealing/opening files and quitting act on the desktop session; not bridged.

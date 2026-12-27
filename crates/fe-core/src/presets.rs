@@ -76,6 +76,7 @@ pub fn import_json_with_default_name(text: &str, default_name: &str) -> Result<P
     }
     let mut settings = file.settings;
     settings.video.level = settings.video.level.min(100);
+    settings.video.min_savings = settings.video.min_savings.map(|n| n.min(99));
     if settings.output.dir == OutputDir::Custom {
         settings.output.dir = OutputDir::BesideSource;
         settings.output.custom_dir = None;
@@ -111,6 +112,8 @@ mod tests {
         let mut p = builtin_presets().remove(0);
         p.name = "我的 AV1 预设".into();
         p.settings.video.level = 63;
+        p.settings.video.cpu_retry = true;
+        p.settings.video.min_savings = Some(12);
         let back = import_json(&export_json(&p)).unwrap();
         assert_eq!(back.name, "我的 AV1 预设");
         assert_eq!(back.settings.video, p.settings.video);
@@ -130,6 +133,8 @@ mod tests {
         let p = import_json(r#"{"format":"frameease-preset","version":1,"name":"  ","settings":{"video":{"codec":"hevc","level":250},"output":{"dir":"custom","customDir":"/Users/someone/else"}}}"#).unwrap();
         assert_eq!(p.settings.video.codec, VideoCodec::Hevc);
         assert_eq!(p.settings.video.level, 100);
+        assert_eq!(p.settings.video.min_savings, None);
+        assert!(!p.settings.video.cpu_retry);
         assert_eq!(p.settings.audio, AudioSettings::default());
         assert_eq!(p.settings.output.dir, OutputDir::BesideSource, "foreign folders are not imported");
         assert_eq!(p.settings.output.custom_dir, None);

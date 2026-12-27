@@ -77,7 +77,7 @@ pub struct AppState {
     pub paths: OnceLock<Paths>,
     pub backend: Mutex<Option<FfmpegPaths>>,
     pub probe_cache: Mutex<ProbeCache>,
-    pub trial_cancel: Mutex<Option<CancellationToken>>,
+    pub trial_cancel: Mutex<Option<(u32, CancellationToken)>>,
     pub trial_workspace: tokio::sync::Mutex<()>,
     pub quitting: AtomicBool,
 }

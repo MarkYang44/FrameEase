@@ -34,6 +34,27 @@ async fn trial_encodes_a_segment_and_reports_size_time_and_metrics() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn target_size_trial_uses_the_whole_video_budget() {
+    let work = tempfile::tempdir().unwrap();
+    let caps = capabilities().await;
+    let mut args = req(VideoCodec::H264, VideoMode::Lossy);
+    args.settings.video.speed = Speed::Fast;
+    args.settings.video.hw_decode = false;
+    args.metrics = false;
+    args.duration = 5.0;
+    args.start = 6.0;
+    for two_pass in [false, true] {
+        args.settings.video.rate = RateControl::TargetSize { megabytes: 3.0, two_pass };
+        let result = trial::run_trial(&ffmpeg(), &caps, &args, work.path(), &CancellationToken::new()).await.unwrap();
+        let estimate = result.est_full_bytes.unwrap();
+        assert!((2_000_000..4_500_000).contains(&estimate), "20s source, 5s trial, 3 MB total target, got {estimate}");
+    }
+    args.settings.video.rate = RateControl::TargetSize { megabytes: 0.2, two_pass: false };
+    let err = trial::run_trial(&ffmpeg(), &caps, &args, work.path(), &CancellationToken::new()).await.unwrap_err();
+    assert!(matches!(err, TrialError::Rejected(n) if n.code == "targetSizeTooSmall"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn lossless_trial_reports_size_but_no_similarity_scores() {
     let caps = capabilities().await;
     let work = tempfile::tempdir().unwrap();
@@ -73,4 +94,108 @@ async fn rife_trial_trims_and_keeps_duration() {
     let info = fe_core::media::probe(&ffmpeg().ffprobe, &result.output).await.unwrap();
     assert_eq!(info.main_video().unwrap().nb_frames, Some(30));
     assert!(result.ssim.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn three_samples_cover_the_source_and_recommend_real_settings() {
+    let work = tempfile::tempdir().unwrap();
+    let caps = capabilities().await;
+    let mut args = req(VideoCodec::H264, VideoMode::Lossy);
+    args.settings.video.speed = Speed::Fast;
+    args.settings.video.hw_decode = false;
+    let mut ticks = Vec::new();
+    let r = trial::analyze(&ffmpeg(), &caps, &args, work.path(), &CancellationToken::new(),
+        trial::TrialMode::Recommend, |i, n| ticks.push((i, n))).await.unwrap();
+    assert_eq!(ticks, (0..=9).map(|i| (i, 9)).collect::<Vec<_>>());
+    assert_eq!(r.samples.len(), 3);
+    assert_eq!(r.segment_secs, 3.0);
+    assert_eq!(r.bytes, r.samples.iter().map(|p| p.bytes).sum::<u64>());
+    assert_eq!(r.est_full_bytes.unwrap(), (r.bytes as f64 * 20.0 / 3.0).round() as u64);
+    assert!(r.est_encode_secs.unwrap() > r.encode_secs * 6.0);
+    for (i, p) in r.samples.iter().enumerate() {
+        assert!(p.output.exists() && p.bytes > 0 && p.ssim.is_some());
+        assert!((p.start + 0.5 - (i as f64 + 0.5) * 20.0 / 3.0).abs() < 0.001);
+    }
+    let rec = r.recommendation.unwrap();
+    assert_eq!(rec.candidates.len(), 3);
+    let chosen = rec.candidates.iter().find(|c| c.level == rec.level).unwrap();
+    assert_eq!(r.summary.quality.unwrap(), chosen.quality);
+    assert_eq!(chosen.est_full_bytes, r.est_full_bytes.unwrap());
+    assert_eq!(chosen.score >= rec.threshold, rec.quality_met);
+    assert_eq!(rec.metric, if caps.has_filter("libvmaf") { "VMAF" } else { "SSIM" });
+    assert_eq!(walk(work.path()).into_iter().filter(|p| p.extension().unwrap_or_default() == "mp4").count(), 3);
+    eprintln!("recommended {rec:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn multi_uses_full_budget_and_can_be_cancelled_between_samples() {
+    let work = tempfile::tempdir().unwrap();
+    let mut args = req(VideoCodec::H264, VideoMode::Lossy);
+    args.settings.video.rate = RateControl::TargetSize { megabytes: 3.0, two_pass: false };
+    args.settings.video.speed = Speed::Fast;
+    args.settings.video.hw_decode = false;
+    args.duration = 6.0;
+    args.metrics = false;
+    let cap = capabilities().await;
+    let token = CancellationToken::new();
+    let r = trial::analyze(&ffmpeg(), &cap, &args, work.path(), &token, trial::TrialMode::Multi, |_, _| {}).await.unwrap();
+    assert_eq!(r.samples.len(), 3);
+    assert!(r.est_full_bytes.unwrap() < 5_000_000);
+    assert!(r.recommendation.is_none());
+    let err = trial::analyze(&ffmpeg(), &cap, &args, work.path(), &token, trial::TrialMode::Recommend, |_, _| {}).await.unwrap_err();
+    assert!(matches!(err, TrialError::Rejected(n) if n.code == "trialNotComparable"));
+    let err = trial::analyze(&ffmpeg(), &cap, &args, work.path(), &token, trial::TrialMode::Multi, |i, _| if i == 1 { token.cancel(); }).await.unwrap_err();
+    assert!(matches!(err, TrialError::Cancelled));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn short_recommendation_uses_the_whole_clip_and_ssim_without_vmaf() {
+    let mut caps = capabilities().await;
+    caps.filters.retain(|s| s != "libvmaf");
+    let work = tempfile::tempdir().unwrap();
+    let mut args = req(VideoCodec::H264, VideoMode::Lossy);
+    args.input = media("h264_aac.mp4");
+    args.settings.video.hw_decode = false;
+    args.duration = 10.0;
+    let mut progress = Vec::new();
+    let result = trial::analyze(&ffmpeg(), &caps, &args, work.path(), &CancellationToken::new(),
+        trial::TrialMode::Recommend, |i, n| progress.push((i, n))).await.unwrap();
+    assert_eq!(progress, [(0, 3), (1, 3), (2, 3), (3, 3)]);
+    assert_eq!(result.samples.len(), 1);
+    assert_eq!(result.samples[0].start, 0.0);
+    assert_eq!(result.est_full_bytes, Some(result.bytes));
+    assert!(result.vmaf.is_none());
+    let rec = result.recommendation.unwrap();
+    assert_eq!(rec.metric, "SSIM");
+    assert_eq!(rec.threshold, 0.96);
+    assert!(rec.candidates.iter().all(|c| (0.0..=1.0).contains(&c.score)));
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn videotoolbox_recommendation_can_be_applied_to_a_verified_job() {
+    let caps = capabilities().await;
+    if !caps.encoder("h264_videotoolbox").is_some_and(|e| e.usable && e.quality_mode) {
+        eprintln!("VideoToolbox quality mode unavailable, skipping hardware trial");
+        return;
+    }
+    let work = tempfile::tempdir().unwrap();
+    let rig = rig().await;
+    let mut args = req(VideoCodec::H264, VideoMode::Lossy);
+    args.settings.video.speed = Speed::Gpu;
+    args.settings.output.dir = OutputDir::Custom;
+    args.settings.output.custom_dir = Some(rig.out_dir());
+    let r = trial::analyze(&ffmpeg(), &caps, &args, work.path(), &CancellationToken::new(),
+        trial::TrialMode::Recommend, |_, _| {}).await.unwrap();
+    let rec = r.recommendation.unwrap();
+    assert!(r.summary.hw && rec.candidates.len() == 3);
+    args.settings.video.level = rec.level;
+    let ids = rig.engine.enqueue(vec![JobSpec::Convert { input: args.input, settings: args.settings }]);
+    let j = wait_terminal(&rig.engine, &ids, std::time::Duration::from_secs(180)).await.remove(0);
+    assert_done(&j);
+    assert_eq!(j.plan.as_ref().unwrap().encoder, r.summary.encoder);
+    assert_eq!(j.plan.as_ref().unwrap().quality, r.summary.quality);
+    assert!(check_ok(&j, "decode") && check_ok(&j, "streamCopy:1"));
+    eprintln!("VideoToolbox {:?}, estimate {:?}, verified output {:?}", rec, r.est_full_bytes, j.output_size);
+    rig.engine.shutdown().await;
 }

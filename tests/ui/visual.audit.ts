@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { captureAudioJobs, loadSample } from "./sample";
+import { captureAudioJobs, loadSample, showRecoveryJobs, simulateMissedGoal } from "./sample";
 import tokens from "../../design/tokens.json" with { type: "json" };
 
 type Capture = { file: string; issues: string[] };
@@ -107,6 +107,16 @@ test("render and inspect FrameEase layouts", async ({context}, info) => {
         await page.locator(".disclosure__btn").first().click();
         await page.locator(".inspector").evaluate(e => e.scrollTop = e.scrollHeight);
         await snap("advanced");
+        await page.getByRole("checkbox", { name: /RIFE/ }).uncheck();
+        await page.locator('.inspector [data-value="gpu"]').click();
+        const cpu = page.getByRole("checkbox", { name: /CPU/ });
+        await cpu.check();
+        await cpu.evaluate(e => e.scrollIntoView({block:"center"}));
+        await snap("gpu-retry");
+        const guard = page.getByRole("checkbox", {name:/节省比例|savings goal/});
+        await guard.check();
+        await guard.evaluate(e => e.scrollIntoView({block:"center"}));
+        await snap("minimum");
         await page.locator(".inspector").evaluate(e => e.scrollTop = 0);
         if (split) await page.locator(".pane-switch button").first().click();
         await page.locator('.item[data-state="done"] [aria-expanded]').first().click();
@@ -123,8 +133,33 @@ test("render and inspect FrameEase layouts", async ({context}, info) => {
         await page.locator(".toolbar button:last-child").click();
         await page.locator(".dialog").waitFor();
         await snap("trial");
+        await page.locator('.dialog [data-value="multi"]').click();
+        await page.locator(".trial-run").click();
+        await page.locator(".compare img").first().waitFor();
+        await snap("sampled");
+        await page.locator('.dialog [data-value="recommend"]').click();
+        await page.locator(".trial-run").click();
+        await page.locator(".trial-table").waitFor();
+        await page.locator(".dialog").evaluate(e => e.scrollTop = 0);
+        await snap("recommend");
+        await page.locator(".suggestions").evaluate(e => e.scrollIntoView({block:"start"}));
+        await snap("recommended-sizes");
+        await page.locator(".compare img").first().waitFor();
+        await page.locator(".dialog").evaluate(e => e.scrollTop = e.scrollHeight);
+        await snap("compare");
+        await simulateMissedGoal(page);
+        await page.locator(".trial-run").click();
+        await page.getByText(/无法读取这帧|Couldn’t load this frame/).waitFor();
+        await page.locator(".dialog").evaluate(e => e.scrollTop = 0);
+        await snap("quality-warning");
         await page.keyboard.press("Escape");
         await page.locator(".dialog").waitFor({state:"hidden"});
+        await loadSample(page);
+        await showRecoveryJobs(page);
+        await page.locator('.item[data-state="failed"]').first().evaluate(e => e.scrollIntoView({block:"start"}));
+        await snap("recovery");
+        await page.locator('.item[data-state="skipped"]').first().evaluate(e => e.scrollIntoView({block:"start"}));
+        await snap("skipped");
         for (const [index, view] of ["audio","trim","mux","info","settings"].entries()) {
           await nav.nth(index + 1).click();
           if (view === "audio") {

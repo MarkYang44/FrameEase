@@ -570,20 +570,28 @@ pub struct TrialArgs {
     start: f64,
     duration: f64,
     metrics: bool,
+    #[serde(default)]
+    mode: trial::TrialMode,
+    #[serde(default)]
+    request_id: u32,
 }
 
 #[tauri::command]
-pub async fn trial_run(state: State<'_, AppState>, args: TrialArgs) -> Res<TrialResult> {
+pub async fn trial_run(app: AppHandle, state: State<'_, AppState>, args: TrialArgs) -> Res<TrialResult> {
     let e = engine(&state)?;
     let backend = lock(&state.backend).clone().ok_or("backend.notReady")?;
     let work = paths(&state)?.previews.join("trial");
     let token = CancellationToken::new();
-    if let Some(old) = lock(&state.trial_cancel).replace(token.clone()) {
+    if let Some((_, old)) = lock(&state.trial_cancel).replace((args.request_id, token.clone())) {
         old.cancel();
     }
     // All trials share the same output and pass logs. Let the previous writer
     // exit before reusing them, including when a cancelled self-test finishes.
     let _workspace = state.trial_workspace.lock().await;
+    if token.is_cancelled() { return Err("cancelled".into()); }
+    // Discard only the private, serialized preview workspace. A recommendation
+    // may have left several candidate clips when cancelled mid-analysis.
+    if work.exists() { std::fs::remove_dir_all(&work).map_err(|e| e.to_string())?; }
     let req = TrialRequest { input: PathBuf::from(&args.path), settings: args.settings, start: args.start, duration: args.duration, metrics: args.metrics };
     let mut tested = false;
     loop {
@@ -591,23 +599,33 @@ pub async fn trial_run(state: State<'_, AppState>, args: TrialArgs) -> Res<Trial
             return Err("cancelled".into());
         }
         let caps = e.caps();
-        match trial::run_trial(&backend, &caps, &req, &work, &token).await {
+        let progress = |done, total| {
+            crate::emit_all(&app, "fe://trial", (args.request_id, done, total));
+        };
+        match trial::analyze(&backend, &caps, &req, &work, &token, args.mode, progress).await {
             Ok(r) => return Ok(r),
             Err(TrialError::NeedsSelfTest { encoder, pix_fmt }) if !tested => {
                 tested = true;
                 e.ensure_lossless(&encoder, &pix_fmt).await;
             }
             Err(TrialError::NeedsSelfTest { .. }) => return Err("losslessNotVerified".into()),
-            Err(TrialError::Rejected(n)) => return Err(n.code),
-            Err(TrialError::Cancelled) => return Err("cancelled".into()),
-            Err(TrialError::Failed(d)) => return Err(d.lines().last().unwrap_or("trial failed").to_string()),
+            Err(error) => {
+                let _ = std::fs::remove_dir_all(&work);
+                return Err(match error {
+                    TrialError::Rejected(n) => serde_json::to_string(&n).unwrap_or(n.code),
+                    TrialError::Cancelled => "cancelled".into(),
+                    TrialError::Failed(d) => d.lines().last().unwrap_or("trial failed").to_string(),
+                    TrialError::NeedsSelfTest { .. } => unreachable!(),
+                });
+            }
         }
     }
 }
 
 #[tauri::command]
-pub async fn trial_cancel(state: State<'_, AppState>) -> Res<()> {
-    if let Some(t) = lock(&state.trial_cancel).take() {
+pub async fn trial_cancel(state: State<'_, AppState>, request_id: Option<u32>) -> Res<()> {
+    let mut current = lock(&state.trial_cancel);
+    if let Some((_, t)) = current.take_if(|(id, _)| request_id.is_none_or(|requested| requested == *id)) {
         t.cancel();
     }
     Ok(())

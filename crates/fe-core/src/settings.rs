@@ -164,6 +164,10 @@ pub struct VideoSettings {
     pub allow_chroma_subsampling: bool,
     /// Use verified hardware decoding for lossy jobs when available.
     pub hw_decode: bool,
+    /// Only commit whole, lossy conversions that save at least this percentage.
+    pub min_savings: Option<u8>,
+    /// Retry a failed hardware video encode once using the same codec on CPU.
+    pub cpu_retry: bool,
 }
 
 impl Default for VideoSettings {
@@ -179,6 +183,8 @@ impl Default for VideoSettings {
             allow_bit_depth_reduction: false,
             allow_chroma_subsampling: false,
             hw_decode: true,
+            min_savings: None,
+            cpu_retry: false,
         }
     }
 }

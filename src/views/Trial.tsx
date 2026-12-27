@@ -1,9 +1,10 @@
 import { type CSSProperties, type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { api, fileSrc } from "../lib/api";
-import { bytes, clock, fileName, middleTruncate } from "../lib/format";
+import { api, fileSrc, on } from "../lib/api";
+import { bytes, clock, fileName, humanDuration, middleTruncate } from "../lib/format";
 import { notice, t } from "../lib/i18n";
 import { useStore } from "../lib/store";
-import type { TrialResult } from "../lib/types";
+import type { Notice, TrialMode, TrialRecommendation, TrialResult } from "../lib/types";
+import { minimumSavings, presetForLevel, qualityText } from "../lib/video";
 import { Button, Dialog, Field, Segmented, Slider, Spinner } from "../components/ui";
 
 /** Before/after wipe: the result is clipped with clip-path inset, following the pointer. */
@@ -51,6 +52,48 @@ function Compare({ before, after }: { before: string | null; after: string | nul
   );
 }
 
+function Suggestions({ rec, apply }: { rec: TrialRecommendation; apply: () => void }) {
+  const name = (level: number) => t("q." + presetForLevel(level));
+  return (
+    <div className="block suggestions">
+      <strong role="status">{t(rec.qualityMet ? "trial.pick" : "trial.best", { name: name(rec.level) })}</strong>
+      <div className={rec.qualityMet ? "small muted" : "issue"}>
+        {t(rec.qualityMet ? "trial.criterion" : "trial.noMatch", { metric: rec.metric, threshold: rec.threshold })}
+      </div>
+      <table className="table trial-table">
+        <thead><tr>
+          <th scope="col">{t("trial.preset")}</th>
+          <th scope="col">{t("trial.lowest", { metric: rec.metric })}</th>
+          <th scope="col">{t("trial.fullSize")}</th>
+          <th scope="col">{t("trial.fullTime")}</th>
+        </tr></thead>
+        <tbody>{rec.candidates.map(c => (
+          <tr key={c.level} data-chosen={c.level === rec.level}>
+            <th scope="row">{name(c.level)} <span>{qualityText(c.quality, null)}</span></th>
+            <td>{c.score.toFixed(rec.metric === "VMAF" ? 2 : 4)}</td>
+            <td>{bytes(c.estFullBytes)}</td>
+            <td>{humanDuration(c.estEncodeSecs)}</td>
+          </tr>
+        ))}</tbody>
+      </table>
+      <div className="row row--wrap">
+        <span className="small muted grow">{t("trial.scope")}</span>
+        <Button variant="primary" onClick={apply}>{t("trial.apply")}</Button>
+      </div>
+    </div>
+  );
+}
+
+function trialError(code: string) {
+  try {
+    const parsed: Notice = JSON.parse(code);
+    if (parsed?.code) return notice("issue", parsed);
+  } catch { /* FFmpeg also returns plain diagnostic messages. */ }
+  return notice("issue", { code });
+}
+
+let requestSeq = 0;
+
 export function TrialDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const allStaged = useStore((st) => st.staged);
   const settings = useStore((st) => st.settings);
@@ -59,15 +102,32 @@ export function TrialDialog({ open, onClose }: { open: boolean; onClose: () => v
   const [start, setStart] = useState(0);
   const [duration, setDuration] = useState("10");
   const [running, setRunning] = useState(false);
-  const active = useRef<symbol | null>(null);
+  const active = useRef<number | null>(null);
+  const [mode, setMode] = useState<TrialMode>("single");
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [part, setPart] = useState(0);
   const [result, setResult] = useState<TrialResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [at, setAt] = useState(0);
-  const [frames, setFrames] = useState<{ before: string | null; after: string | null }>({ before: null, after: null });
+  const [frames, setFrames] = useState<{ before: string; after: string } | "error" | null>(null);
 
   const file = staged.find((s) => s.path === path) ?? staged[0];
-  const total = file?.info?.duration ?? 0;
-  const hdr = file?.info?.video.some((v) => v.hdr !== "sdr");
+  const video = file?.info?.video.find(v => !v.attachedPic);
+  const total = file?.info?.readableUntil ?? file?.info?.duration ?? video?.duration ?? 0;
+  const maxStart = Math.max(0, Math.floor(total - Number(duration)));
+  const from = Math.min(start, maxStart);
+  const hdr = video && video.hdr !== "sdr";
+  const v = settings?.video;
+  const canSuggest = v?.mode === "lossy" && !hdr && !v.transforms.rife && !v.transforms.crop &&
+    !v.transforms.rotate && !v.transforms.fps && settings?.subtitles.mode !== "burn" &&
+    (v.rate.kind === "level" || v.rate.kind === "native");
+  const min = settings && !file?.info?.readableUntil ? minimumSavings(settings) : null;
+  const sample = result?.samples?.[part];
+  const seconds = sample?.duration ?? result?.segmentSecs ?? 0;
+  const rec = result?.recommendation;
+  const size = file?.info?.size ?? 0;
+  const est = result?.estFullBytes;
+  const hasScores = result && (result.vmaf != null || result.ssim != null || result.psnr != null);
 
   const source = file?.path;
   useLayoutEffect(() => {
@@ -76,10 +136,19 @@ export function TrialDialog({ open, onClose }: { open: boolean; onClose: () => v
     setStart(Math.floor(total * 0.3));
   }, [open, source, total]);
 
+  useEffect(() => {
+    if (!open) return;
+    const subscribed = on<[number, number, number]>("fe://trial", ([id, done, count]) => {
+      if (id === active.current) setProgress({ done, total: count });
+    });
+    return () => { void subscribed.then(stop => stop()); };
+  }, [open]);
+
   function cancelTrial() {
-    if (!active.current) return;
+    const request = active.current;
+    if (!request) return;
     active.current = null;
-    void api.trialCancel().catch(() => {});
+    void api.trialCancel(request).catch(() => {});
   }
 
   // Invalidate before paint. A cancelled IPC request can still resolve after
@@ -87,49 +156,54 @@ export function TrialDialog({ open, onClose }: { open: boolean; onClose: () => v
   useLayoutEffect(() => {
     setRunning(false);
     setResult(null);
-    setFrames({ before: null, after: null });
+    setProgress(null);
+    setPart(0);
+    setFrames(null);
     setError(null);
     setAt(0);
     return cancelTrial;
-  }, [open, source, start, duration, settings]);
+  }, [open, source, start, duration, mode, settings]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open || !result || !source) return;
+    setFrames(null);
     let alive = true;
     const timer = setTimeout(async () => {
       try {
         const [before, after] = await Promise.all([
-          api.extractFrame(source, result.start + at, 1280, "src"),
-          api.extractFrame(result.output, at, 1280, "trial"),
+          api.extractFrame(source, (sample?.start ?? result.start) + at, 1280, "src"),
+          api.extractFrame(sample?.output ?? result.output, at, 1280, "trial"),
         ]);
         if (alive) setFrames({ before, after });
       } catch {
-        /* preview frames are best effort */
+        if (alive) setFrames("error");
       }
     }, 120);
     return () => {
       alive = false;
       clearTimeout(timer);
     };
-  }, [open, result, at, source]);
+  }, [open, result, sample, at, source]);
 
   const run = async () => {
     if (!file || !settings || active.current) return;
-    const request = Symbol();
+    const request = ++requestSeq;
     active.current = request;
     setRunning(true);
+    setPart(0);
+    setProgress(null);
     setError(null);
     setResult(null);
-    setFrames({ before: null, after: null });
+    setFrames(null);
     try {
-      const r = await api.trialRun({ path: file.path, settings, start, duration: Number(duration), metrics: true });
+      const r = await api.trialRun({ path: file.path, settings, start: from, duration: Number(duration), metrics: true, mode, requestId: request });
       if (active.current !== request) return;
       setResult(r);
-      setAt(r.segmentSecs / 2);
+      setAt((r.samples?.[0]?.duration ?? r.segmentSecs) / 2);
     } catch (e) {
       if (active.current !== request) return;
       const code = String(e);
-      if (code !== "cancelled") setError(notice("issue", { code }));
+      if (code !== "cancelled") setError(trialError(code));
     } finally {
       if (active.current === request) {
         active.current = null;
@@ -159,14 +233,31 @@ export function TrialDialog({ open, onClose }: { open: boolean; onClose: () => v
                 ))}
               </select>
             </Field>
-            <div className="grow" style={{ minWidth: "min(100%, var(--field-short))" }}>
-              <Field label={`${t("trial.start")} ${clock(start)}`}>
-                <Slider label={t("trial.start")} min={0} max={Math.max(0, Math.floor(total - 1))} value={start} onChange={setStart} />
+            <div className="grow">
+              <Field label={t("trial.mode")}>
+                <Segmented<TrialMode> label={t("trial.mode")} value={mode} onChange={setMode} options={[
+                  { value: "single", label: t("trial.single") },
+                  { value: "multi", label: t("trial.multi") },
+                  { value: "recommend", label: t("trial.recommend") },
+                ]} />
               </Field>
             </div>
-            <Field label={t("trial.duration")}>
+          </div>
+          <div className="row row--wrap trial-controls">
+            {mode === "single" && maxStart > 0 ? (
+              <div className="grow">
+                <Field label={`${t("trial.start")} ${clock(from)}`}>
+                  <Slider label={t("trial.start")} min={0} max={maxStart} value={from} onChange={setStart} />
+                </Field>
+              </div>
+            ) : (
+              <div className="grow small muted trial-hint">
+                {t(total > 0 && total <= Number(duration) ? "trial.short" : mode === "recommend" ? "trial.recommendHint" : mode === "multi" ? "trial.multiHint" : "trial.fromStart")}
+              </div>
+            )}
+            <Field label={t(mode === "recommend" ? "trial.perPreset" : "trial.duration")}>
               <Segmented
-                label={t("trial.duration")}
+                label={t(mode === "recommend" ? "trial.perPreset" : "trial.duration")}
                 value={duration}
                 onChange={setDuration}
                 options={[
@@ -179,22 +270,37 @@ export function TrialDialog({ open, onClose }: { open: boolean; onClose: () => v
             {running ? (
               <Button onClick={() => { cancelTrial(); setRunning(false); }}>{t("trial.cancel")}</Button>
             ) : (
-              <Button variant="primary" onClick={run}>
+              <Button className="trial-run" variant={rec ? "default" : "primary"} onClick={run}
+                disabled={v?.mode === "copy" || (mode === "recommend" && !canSuggest)}>
                 {t("trial.run")}
               </Button>
             )}
           </div>
 
+          {v?.mode === "copy" ? <div className="issue">{t("issue.trialCopyMode")}</div>
+            : mode === "recommend" && !canSuggest && <div className="issue">{t("issue.trialNotComparable")}</div>}
           {running && (
-            <div className="row">
-              <Spinner /> <span className="muted">{t("trial.running")}</span>
+            <div className="row" role="status">
+              <Spinner /> <span className="muted">{progress && progress.total > 1 ? t("trial.progress", progress) : t("trial.running")}</span>
             </div>
           )}
-          {error && <div className="issue issue--bad">{error}</div>}
+          {error && <div className="issue issue--bad" role="alert">{error}</div>}
 
           {result && (
             <>
-              <div className="metric-grid">
+              {est != null && size > 0 && !settings?.trim && (est > size || (min != null && est * 100 > size * (100 - min))) && (
+                <div className="issue" role="status">
+                  {est > size ? t("trial.larger", { size: bytes(size) }) : t("trial.belowMin", { min: min! })}
+                </div>
+              )}
+              {rec && <Suggestions rec={rec} apply={() => {
+                useStore.getState().updateSettings(s => {
+                  s.video.level = rec.level;
+                  s.video.rate = { kind: "level" };
+                });
+                onClose();
+              }} />}
+              <div className="metric-grid" aria-live="polite">
                 <div className="metric">
                   <div className="metric__v">{bytes(result.bytes)}</div>
                   <div className="metric__l">
@@ -202,10 +308,16 @@ export function TrialDialog({ open, onClose }: { open: boolean; onClose: () => v
                     {result.sourceSegmentBytes ? t("trial.sourceSize", { size: bytes(result.sourceSegmentBytes) }) : ""})
                   </div>
                 </div>
-                {result.estFullBytes !== null && (
+                {!rec && result.estFullBytes !== null && (
                   <div className="metric">
                     <div className="metric__v">≈ {bytes(result.estFullBytes)}</div>
-                    <div className="metric__l">{t("trial.estimate")}{t("trial.estimated")}</div>
+                    <div className="metric__l">{t("trial.fullSize")}</div>
+                  </div>
+                )}
+                {!rec && result.estEncodeSecs != null && (
+                  <div className="metric">
+                    <div className="metric__v">≈ {humanDuration(result.estEncodeSecs)}</div>
+                    <div className="metric__l">{t("trial.fullTime")}</div>
                   </div>
                 )}
                 {result.speed !== null && (
@@ -216,32 +328,32 @@ export function TrialDialog({ open, onClose }: { open: boolean; onClose: () => v
                     </div>
                   </div>
                 )}
-                {result.vmaf !== null && (
-                  <div className="metric">
-                    <div className="metric__v">{result.vmaf.toFixed(1)}</div>
-                    <div className="metric__l">VMAF</div>
-                  </div>
-                )}
-                {result.ssim !== null && (
-                  <div className="metric">
-                    <div className="metric__v">{result.ssim.toFixed(4)}</div>
-                    <div className="metric__l">SSIM</div>
-                  </div>
-                )}
-                {result.psnr !== null && (
-                  <div className="metric">
-                    <div className="metric__v">{result.psnr.toFixed(2)} dB</div>
-                    <div className="metric__l">PSNR</div>
+                {hasScores && (
+                  <div className="row row--wrap trial-scores small">
+                    <span className="muted">{t("trial.metrics")}</span>
+                    {result.vmaf != null && <span>VMAF <strong>{result.vmaf.toFixed(1)}</strong></span>}
+                    {result.ssim != null && <span>SSIM <strong>{result.ssim.toFixed(4)}</strong></span>}
+                    {result.psnr != null && <span>PSNR <strong>{result.psnr.toFixed(2)} dB</strong></span>}
                   </div>
                 )}
               </div>
               <p className="small muted" style={{ margin: 0 }}>
-                {t("trial.estimateHint")} {result.warnings.some((w) => w.code === "rifeActive") ? t("rife.trial") : result.summary.lossless ? t("trial.losslessHint") : t("trial.metricsHint")}
+                {t("trial.estimateHint")} {result.warnings.some((w) => w.code === "rifeActive") ? t("rife.trial") : result.summary.lossless ? t("trial.losslessHint") : hasScores ? t("trial.metricsHint") : t("trial.unscored")}
               </p>
+              {result.samples?.length > 1 && (
+                <Field label={t("trial.parts")}>
+                  <Segmented label={t("trial.parts")} value={String(part)} onChange={next => {
+                    if (Number(next) === part) return;
+                    setPart(Number(next));
+                    setAt(result.samples[Number(next)].duration / 2);
+                  }} options={result.samples.map((s, index) => ({ value: String(index), label: clock(s.start) }))} />
+                </Field>
+              )}
               <Field label={t("trial.compareAt", { compare: t("trial.compare"), time: clock(at) })}>
-                <Slider label={t("trial.compare")} min={0} max={Math.max(0.1, result.segmentSecs - 0.1)} step={0.1} value={at} onChange={setAt} />
+                <Slider label={t("trial.compare")} min={0} max={Math.max(0.1, seconds - 0.1)} step={0.1} value={at} onChange={setAt} />
               </Field>
-              <Compare before={frames.before} after={frames.after} />
+              {frames === "error" ? <div className="issue" role="status">{t("trial.previewError")}</div>
+                : <Compare before={frames?.before ?? null} after={frames?.after ?? null} />}
               {hdr && <p className="small muted">{t("trial.hdrNote")}</p>}
             </>
           )}

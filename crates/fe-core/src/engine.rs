@@ -16,7 +16,7 @@ use crate::fsx;
 use crate::job::*;
 use crate::manifest::{Manifest, ManifestRow, ManifestStatus};
 use crate::media::{self, MediaInfo};
-use crate::plan::{self, EncodePlan, PlanEnv, PlanError, Prep};
+use crate::plan::{self, EncodePlan, PlanEnv, PlanError};
 use crate::process::{self, Outcome, RunOptions};
 use crate::settings::*;
 use crate::store::{self, LoadOutcome, QUEUE_VERSION, QueueFile};
@@ -130,6 +130,7 @@ impl Engine {
             // Only files matching our temp pattern are ever deleted.
             j.temp_files.retain(|t| fsx::remove_owned_temp(t).is_err() && t.exists());
             j.pid = None;
+            j.can_retry_cpu = can_retry_cpu(j, &caps);
         }
         let recovered = jobs.iter().filter(|j| matches!(j.state, JobState::Waiting | JobState::NeedsInput)).count();
         let waiting: Vec<JobId> = jobs.iter().filter(|j| j.state == JobState::Waiting).map(|j| j.id.clone()).collect();
@@ -212,7 +213,9 @@ impl Engine {
     pub fn cancel(&self, id: &str) -> bool {
         let snapshot = {
             let mut st = self.inner.lock();
-            if let Some(r) = st.running.get(id) {
+            // A failed GPU worker may have put the job back in Waiting while
+            // it finishes its cleanup. Cancel the pending retry in that gap.
+            if let Some(r) = st.running.get(id) && !st.jobs.iter().any(|j| j.id == id && j.state == JobState::Waiting) {
                 *lock(&r.reason) = Some(Stop::User);
                 r.cancel.cancel();
                 return true;
@@ -289,9 +292,9 @@ impl Engine {
         true
     }
 
-    /// Remove all verified, finished jobs from the list (their outputs stay on disk).
+    /// Remove all verified, finished jobs, including size-policy skips.
     pub fn clear_finished(&self) -> usize {
-        let ids: Vec<JobId> = self.inner.lock().jobs.iter().filter(|j| j.state == JobState::Done).map(|j| j.id.clone()).collect();
+        let ids: Vec<JobId> = self.inner.lock().jobs.iter().filter(|j| matches!(j.state, JobState::Done | JobState::Skipped)).map(|j| j.id.clone()).collect();
         self.remove(&ids)
     }
 
@@ -299,6 +302,12 @@ impl Engine {
     pub fn resolve(&self, id: &str, fix: &str) -> bool {
         let mut ok = false;
         self.inner.update(id, true, |j| {
+            if fix == "retryCpu" {
+                if j.state == JobState::Failed && let Some(error) = j.error.clone() {
+                    ok = queue_cpu_retry(j, error, &self.inner.caps());
+                }
+                return;
+            }
             if !matches!(j.state, JobState::NeedsInput | JobState::Waiting | JobState::Failed) {
                 return;
             }
@@ -337,7 +346,18 @@ impl Engine {
 
     pub fn set_caps(&self, caps: Capabilities) {
         *self.inner.caps.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(caps);
-        self.inner.sink.caps(&self.inner.caps());
+        let caps = self.inner.caps();
+        self.inner.sink.caps(&caps);
+        let changed = {
+            let mut state = self.inner.lock();
+            state.jobs.iter_mut().filter_map(|j| {
+                let eligible = can_retry_cpu(j, &caps);
+                if j.can_retry_cpu == eligible { return None; }
+                j.can_retry_cpu = eligible;
+                Some(j.clone())
+            }).collect::<Vec<_>>()
+        };
+        for j in changed { self.inner.sink.job(&j); }
         self.inner.changed();
     }
 
@@ -429,6 +449,7 @@ enum Fail {
     /// Cancelled by the user or stopped by app exit (see `Running::reason`).
     Stopped,
     Skipped(PathBuf),
+    BelowSavings { min: u8, bytes: u64 },
     Needs(Vec<Issue>),
     Error(Notice, JobState, Option<String>),
     Verify(VerifyReport),
@@ -436,6 +457,80 @@ enum Fail {
 
 fn err(code: &str, stage: JobState) -> Fail {
     Fail::Error(Notice::new(code), stage, None)
+}
+
+fn below_savings(original: u64, encoded: u64, min: u8) -> bool {
+    original != 0 && u128::from(encoded) * 100 > u128::from(original) * u128::from(100 - min.min(99))
+}
+
+fn verification_error(report: &VerifyReport) -> JobError {
+    let failed: Vec<_> = report.checks.iter().filter(|c| !c.ok).collect();
+    let names = failed.iter().map(|c| c.name.as_str()).collect::<Vec<_>>();
+    JobError {
+        notice: Notice::new("verifyFailed").with("checks", names.join(", ")),
+        stage: JobState::Verifying,
+        detail: failed.first().map(|c| c.actual.clone()),
+    }
+}
+
+fn retryable_gpu_error(error: &JobError) -> bool {
+    // The full decode also reads audio. Switching the video encoder cannot
+    // repair an error attributed to an audio stream by FFmpeg.
+    if error.detail.as_deref().is_some_and(|line| {
+        line.contains("[aist#") || line.contains("[aost#") || line.contains("[dec:aac")
+    }) { return false; }
+    match (error.stage, error.notice.code.as_str()) {
+        (JobState::Encoding, "encoderInitFailed" | "encoderUnavailable" | "backendCrashed" | "backendHung" | "encodeFailed") => true,
+        (JobState::Verifying, "verifyFailed") => error.notice.params.get("checks").is_some_and(|names| {
+            names.split(',').all(|key| matches!(key.trim(), "videoCodec" | "pixFmt" | "colorPrimaries"
+                | "colorTransfer" | "colorSpace" | "colorRange" | "frameCount" | "decode" | "dimensions" | "rotation"))
+        }),
+        _ => false,
+    }
+}
+
+fn cpu_retry_settings(job: &Job, error: &JobError, caps: &Capabilities) -> Option<(VideoSettings, &'static str)> {
+    if job.gpu_failure.is_some() || !retryable_gpu_error(error) { return None; }
+    let plan = job.plan.as_ref().filter(|p| p.hw)?;
+    let gpu = plan.encoder.as_deref().and_then(crate::encoders::get)?;
+    let JobSpec::Convert { settings, .. } = &job.spec else { return None };
+    let mut video = settings.video.clone();
+    if !gpu.is_hardware() || gpu.codec != video.codec || video.mode != VideoMode::Lossy { return None; }
+    if let RateControl::Native { value } = video.rate {
+        let scale = gpu.quality?;
+        video.level = crate::encoders::native_to_level(&scale, value);
+        video.rate = RateControl::Level;
+    }
+    video.encoder = None;
+    video.speed = Speed::Fast;
+    video.hw_decode = false;
+    video.cpu_retry = false;
+    plan::choose_encoder(&video, caps).ok()?;
+    Some((video, gpu.name))
+}
+
+fn can_retry_cpu(job: &Job, caps: &Capabilities) -> bool {
+    job.state == JobState::Failed && job.error.as_ref().is_some_and(|e| cpu_retry_settings(job, e, caps).is_some())
+}
+
+/// Re-enter the normal scheduler so CPU slots, pause, persistence and all
+/// output checks apply exactly as for a newly submitted software job.
+fn queue_cpu_retry(job: &mut Job, mut error: JobError, caps: &Capabilities) -> bool {
+    let Some((video, gpu)) = cpu_retry_settings(job, &error, caps) else { return false };
+    if job.transition(JobState::Waiting).is_err() { return false; }
+    if let JobSpec::Convert { settings, .. } = &mut job.spec { settings.video = video; }
+    error.notice.params.insert("encoder".into(), gpu.into());
+    job.gpu_failure = Some(error);
+    job.plan = None;
+    job.planned_output = None;
+    job.progress = 0.0;
+    job.stats = LiveStats::default();
+    job.issues.clear();
+    job.warnings.clear();
+    job.error = None;
+    job.verify = None;
+    job.finished_at = None;
+    true
 }
 
 /// Map backend stderr to a user-facing reason.
@@ -972,29 +1067,10 @@ impl Inner {
         self.update(id, true, |j| j.temp_files = vec![temp.to_path_buf()]);
         self.save_now();
 
-        for step in &plan.prep {
-            self.check_stop(run)?;
-            let prep_err = |e: String| Fail::Error(Notice::new("prepFailed"), JobState::Probing, Some(e));
-            match step {
-                Prep::CopyFile { from, to } => {
-                    std::fs::copy(from, to).map_err(|e| prep_err(e.to_string()))?;
-                }
-                Prep::ExtractSubtitle { stream_index, to } => {
-                    let args: Vec<String> = vec![
-                        "-hide_banner".into(), "-nostdin".into(), "-v".into(), "error".into(), "-y".into(), "-i".into(),
-                        media::ff_path(&media.path), "-map".into(), format!("0:{stream_index}"), "-c:s".into(), "ass".into(),
-                        media::ff_path(to),
-                    ];
-                    let opts = RunOptions { program: &ff.ffmpeg, args: &args, cwd: Some(work_dir), log_path: Some(log), stall_limit: None };
-                    match process::run_ffmpeg(opts, &run.cancel, |_| {}, |_| {}).await {
-                        Ok(Outcome::Success) => {}
-                        Ok(Outcome::Cancelled) => return Err(Fail::Stopped),
-                        Ok(Outcome::Failed { tail, .. } | Outcome::Stalled { tail }) => return Err(prep_err(tail.join("\n"))),
-                        Err(e) => return Err(prep_err(e.to_string())),
-                    }
-                }
-            }
-        }
+        process::prepare(ff, &plan.prep, &media.path, work_dir, Some(log), &run.cancel).await
+            .map_err(|detail| if run.cancel.is_cancelled() { Fail::Stopped } else {
+                Fail::Error(Notice::new("prepFailed"), JobState::Probing, Some(detail))
+            })?;
 
         let started = Instant::now();
         let mut done_w = 0.0;
@@ -1094,6 +1170,18 @@ impl Inner {
             return Err(Fail::Verify(report));
         }
         self.update(id, false, |j| j.verify = Some(report));
+        self.check_stop(run)?;
+        if let Some(Job { spec: JobSpec::Convert { settings, .. }, .. }) = self.job(id)
+            && settings.video.mode == VideoMode::Lossy && !settings.video.transforms.rife
+            && settings.trim.is_none() && media.readable_until.is_none()
+            && let Some(min) = settings.video.min_savings.map(|n| n.min(99))
+        {
+            let bytes = std::fs::metadata(temp)
+                .map_err(|e| Fail::Error(Notice::new("commitFailed").with("reason", e), JobState::Verifying, None))?.len();
+            if below_savings(media.size, bytes, min) {
+                return Err(Fail::BelowSavings { min, bytes });
+            }
+        }
         match fsx::commit(temp, desired, policy) {
             Ok(p) => Ok(p),
             Err(fsx::CommitError::Skipped(p)) => Err(Fail::Skipped(p)),
@@ -1146,6 +1234,32 @@ impl Inner {
         };
         let stage = job.state;
         let mut manifest_status: Option<&str> = None;
+        let elapsed_ms = (elapsed.as_millis() as u64).saturating_add(if job.gpu_failure.is_some() { job.elapsed_ms } else { 0 });
+        if stop.is_none() && !run.cancel.is_cancelled()
+            && matches!(&job.spec, JobSpec::Convert { settings, .. } if settings.video.cpu_retry)
+        {
+            let cause = match &result {
+                Err(Fail::Error(notice, stage, detail)) => Some(JobError {
+                    notice: notice.clone(), stage: *stage, detail: detail.clone(),
+                }),
+                Err(Fail::Verify(report)) => Some(verification_error(report)),
+                _ => None,
+            };
+            if let Some(error) = cause {
+                let mut queued = false;
+                self.update(id, true, |j| {
+                    if !run.cancel.is_cancelled() && queue_cpu_retry(j, error, &self.caps()) {
+                        cleanup(j);
+                        j.elapsed_ms = elapsed_ms;
+                        queued = true;
+                    }
+                });
+                if queued {
+                    self.save_now();
+                    return;
+                }
+            }
+        }
         match result {
             Ok(path) => {
                 let size = std::fs::metadata(&path).map(|m| m.len()).ok();
@@ -1181,6 +1295,16 @@ impl Inner {
                 });
                 manifest_status = Some("已跳过");
             }
+            Err(Fail::BelowSavings { min, bytes }) => {
+                self.update(id, true, |j| {
+                    cleanup(j);
+                    let _ = j.transition(JobState::Skipped);
+                    j.planned_output = None;
+                    j.progress = 1.0;
+                    j.warnings.push(Notice::new("savingsNotMet").with("min", min).with("bytes", bytes));
+                });
+                manifest_status = Some("已跳过（未达到节省比例）");
+            }
             Err(Fail::Needs(issues)) => {
                 self.update(id, true, |j| {
                     cleanup(j);
@@ -1195,16 +1319,17 @@ impl Inner {
                     cleanup(j);
                     let _ = j.transition(JobState::Failed);
                     j.error = Some(JobError { notice, stage: if st == JobState::Failed { stage } else { st }, detail });
+                    j.can_retry_cpu = can_retry_cpu(j, &self.caps());
                 });
                 manifest_status = Some("失败");
             }
             Err(Fail::Verify(report)) => {
-                let failed: Vec<String> = report.checks.iter().filter(|c| !c.ok).map(|c| c.name.clone()).collect();
                 self.update(id, true, |j| {
                     cleanup(j);
                     let _ = j.transition(JobState::Failed);
-                    j.error = Some(JobError { notice: Notice::new("verifyFailed").with("checks", failed.join(", ")), stage: JobState::Verifying, detail: None });
+                    j.error = Some(verification_error(&report));
                     j.verify = Some(report);
+                    j.can_retry_cpu = can_retry_cpu(j, &self.caps());
                 });
                 manifest_status = Some("校验失败");
             }
@@ -1213,7 +1338,7 @@ impl Inner {
             if j.state.is_terminal() {
                 j.finished_at = Some(now_ms());
             }
-            j.elapsed_ms = elapsed.as_millis() as u64;
+            j.elapsed_ms = elapsed_ms;
         });
         if let (Some(status), Some(j)) = (manifest_status, job) {
             let st = self.manifest.record(&manifest_row(&j, status));
@@ -1255,7 +1380,7 @@ impl Inner {
                 match plan::plan_convert(settings, &media, &env) {
                     Ok(p) => {
                         inner.update(&id, true, |j| {
-                            if j.state == JobState::Waiting {
+                            if j.state == JobState::Waiting && j.spec == job.spec {
                                 j.source = Some(media.summary());
                                 j.plan = Some(p.summary.clone());
                                 j.warnings = p.warnings.clone();
@@ -1266,7 +1391,7 @@ impl Inner {
                     }
                     Err(PlanError::Blocked(issues)) => {
                         inner.update(&id, true, |j| {
-                            if j.state == JobState::Waiting && j.transition(JobState::NeedsInput).is_ok() {
+                            if j.state == JobState::Waiting && j.spec == job.spec && j.transition(JobState::NeedsInput).is_ok() {
                                 j.source = Some(media.summary());
                                 j.issues = issues.clone();
                             }
@@ -1320,5 +1445,43 @@ fn manifest_row(j: &Job, status: &str) -> ManifestRow {
                 format!("{} {}", e.notice.code, first).trim().to_string()
             })
             .unwrap_or_default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn minimum_savings_is_inclusive_and_compares_exact_bytes() {
+        assert!(!below_savings(100, 90, 10));
+        assert!(below_savings(100, 91, 10));
+        assert!(!below_savings(100, 100, 0));
+        assert!(below_savings(100, 101, 0));
+        assert!(!below_savings(u64::MAX, u64::MAX / 2, 50));
+        assert!(below_savings(u64::MAX, u64::MAX / 2 + 1, 50));
+    }
+
+    #[test]
+    fn gpu_retry_rejects_io_input_audio_and_mixed_verification_errors() {
+        let decode = |keys| JobError {
+            notice: Notice::new("verifyFailed").with("checks", keys),
+            stage: JobState::Verifying,
+            detail: None,
+        };
+        assert!(retryable_gpu_error(&decode("decode")));
+        for (stream, retry) in [("[aist#0:1/aac", false), ("[vist#0:0/h264", true)] {
+            assert_eq!(retryable_gpu_error(&JobError {
+                detail: Some(format!("{stream} @ 0x1] Invalid data found when processing input")),
+                ..decode("decode")
+            }), retry);
+        }
+        assert!(retryable_gpu_error(&decode("pixFmt, colorPrimaries")));
+        for name in ["decode, streamCopy:1", "audioCount", "lossless", "duration", ""] {
+            assert!(!retryable_gpu_error(&decode(name)));
+        }
+        for code in ["diskSpace", "diskFull", "permissionDenied", "inputCorrupt", "rifeFailed", "backendMissing"] {
+            assert!(!retryable_gpu_error(&JobError { notice: Notice::new(code), stage: JobState::Encoding, detail: None }));
+        }
     }
 }

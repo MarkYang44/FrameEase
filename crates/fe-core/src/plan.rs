@@ -127,6 +127,9 @@ pub struct EncodePlan {
     /// Expected output duration (progress denominator).
     pub duration: Option<f64>,
     pub encoder: Option<String>,
+    /// Resolved video budget, excluding sound and muxing overhead. A short
+    /// trial of a size-targeted job must use this same rate for every sample.
+    pub video_kbps: Option<u32>,
     /// Conservative upper bound for the disk-space check.
     pub est_upper_bytes: u64,
     pub est_memory_mb: u64,
@@ -832,6 +835,7 @@ pub fn plan_convert(settings: &JobSettings, media: &MediaInfo, env: &PlanEnv) ->
     let mut hashes: Vec<StreamCopy> = Vec::new();
     let est_upper: u64;
     let mut est_size: Option<u64> = None;
+    let mut video_kbps = None;
     let mut reliability = "unknown";
     let mut encoder_name: Option<String> = None;
     let mut def_used: Option<&'static EncoderDef> = None;
@@ -1101,6 +1105,7 @@ pub fn plan_convert(settings: &JobSettings, media: &MediaInfo, env: &PlanEnv) ->
                 }
             };
             if let RateArgs::Bitrate(k) = rate {
+                video_kbps = Some(k);
                 if !def.bitrate {
                     issues.push(Issue::new(Notice::new("bitrateUnsupported").with("encoder", def.name)));
                 }
@@ -1343,6 +1348,7 @@ pub fn plan_convert(settings: &JobSettings, media: &MediaInfo, env: &PlanEnv) ->
         warnings,
         duration: out_duration,
         encoder: encoder_name,
+        video_kbps,
         est_upper_bytes: est_upper,
         est_memory_mb,
         hw_encoder,
@@ -1453,6 +1459,7 @@ pub fn plan_audio_file(spec: &AudioSpec, media: &MediaInfo, env: &PlanEnv) -> Re
             threads: Some(1), ..Default::default()
         },
         duration, encoder: Some(encoder.into()), warnings: vec![],
+        video_kbps: None,
         est_upper_bytes: upper.saturating_add(4_000_000),
         est_memory_mb: 96, hw_encoder: false, verify_weight,
     })
@@ -1528,6 +1535,7 @@ pub fn plan_extract(spec: &ExtractSpec, media: &MediaInfo, env: &PlanEnv) -> Res
         warnings,
         duration,
         encoder: None,
+        video_kbps: None,
         est_upper_bytes: media.size + 16_000_000,
         est_memory_mb: 80,
         hw_encoder: false,
@@ -1687,6 +1695,7 @@ pub fn plan_mux(spec: &MuxSpec, main: &MediaInfo, tracks: &[MediaInfo], env: &Pl
         warnings,
         duration,
         encoder: None,
+        video_kbps: None,
         est_upper_bytes: total + 16_000_000,
         est_memory_mb: 80,
         hw_encoder: false,

@@ -1,7 +1,8 @@
-import { memo, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ChevronDown, FileText, FolderSearch, MoreHorizontal, Play, RotateCcw, Square, X } from "lucide-react";
 import { audioFormats } from "../lib/audio";
+import { qualityText } from "../lib/video";
 import { api } from "../lib/api";
 import { bytes, clock, codecLabel, fileName, humanDuration, middleTruncate, percent, ratioLabel } from "../lib/format";
 import { checkName, checkValue, notice, t, useLocale } from "../lib/i18n";
@@ -17,6 +18,7 @@ const dotClass = (j: Job) =>
     muxing: "dot dot--run",
     verifying: "dot dot--run",
     done: "dot dot--ok",
+    skipped: "dot dot--muted",
     failed: "dot dot--bad",
     needsInput: "dot dot--ask",
     cancelled: "dot dot--muted",
@@ -55,20 +57,11 @@ function targetChips(j: Job) {
   return chips;
 }
 
-export function qualityText(q: string, encoder: string | null) {
-  const [k, v] = q.split(":");
-  const enc = encoder ? `${encoder.replace(/^lib/, "")} ` : "";
-  if (k === "bitrate") return `${v} kbps`;
-  if (k === "size") return t("job.targetSize", { n: v });
-  if (k === "lossless" || k === "copy") return k;
-  const label = { crf: "CRF", cq: "CQ", q: "q:v", icq: "ICQ", qp: "QP" }[k] ?? k;
-  return `${enc}${label} ${v}`;
-}
-
 const JobRow = memo(function JobRow({ job, index, total }: { job: Job; index: number; total: number }) {
   useLocale();
   const [open, setOpen] = useState(false);
   const [log, setLog] = useState<string | null>(null);
+  useEffect(() => setLog(null), [job.attempts]);
   const active = isActive(job.state);
   const run = async (fn: () => Promise<unknown>) => {
     try {
@@ -181,7 +174,7 @@ const JobRow = memo(function JobRow({ job, index, total }: { job: Job; index: nu
         </>
       )}
 
-      {job.state === "done" && (
+      {(job.state === "done" || job.state === "skipped") && (
         <div className="stats">
           {job.outputSize !== null && (
             <span>
@@ -230,6 +223,11 @@ const JobRow = memo(function JobRow({ job, index, total }: { job: Job; index: nu
               <Button size="sm" onClick={() => run(() => api.retry(job.id))}>
                 <RotateCcw size={13} /> {t("job.retry")}
               </Button>
+              {job.canRetryCpu && (
+                <Button size="sm" onClick={() => run(async () => {
+                  if (!(await api.resolve(job.id, "retryCpu"))) toast.error(t("job.cpuUnavailable"));
+                })}>{t("job.retryCpu")}</Button>
+              )}
               {job.logPath && (
                 <Button
                   size="sm"
@@ -249,10 +247,15 @@ const JobRow = memo(function JobRow({ job, index, total }: { job: Job; index: nu
 
       {job.state === "cancelled" && job.error && <div className="notes">{notice("err", job.error)}</div>}
 
-      {job.warnings.length > 0 && (job.state === "done" || job.state === "waiting" || active) && (
+      {job.gpuFailure && (
+        <div className="notes">{t("job.switchedCpu", { encoder: job.gpuFailure.params.encoder, reason: notice("err", job.gpuFailure) })}</div>
+      )}
+      {job.warnings.length > 0 && (job.state === "done" || job.state === "skipped" || job.state === "waiting" || active) && (
         <div className="notes">
           {job.warnings.map((w, i) => (
-            <span key={i}>· {notice("warn", w)}</span>
+            <span key={i}>· {w.code === "savingsNotMet"
+              ? t("warn.savingsNotMet", { min: w.params.min, size: bytes(Number(w.params.bytes)) })
+              : notice("warn", w)}</span>
           ))}
         </div>
       )}
@@ -302,6 +305,7 @@ const JobRow = memo(function JobRow({ job, index, total }: { job: Job; index: nu
               </>
             )}
           </dl>
+          {job.gpuFailure?.detail && <pre className="log">{job.gpuFailure.params.encoder} · {job.gpuFailure.detail}</pre>}
           {job.error?.detail && <pre className="log">{job.error.detail}</pre>}
           {log !== null && <pre className="log">{log || t("job.emptyLog")}</pre>}
           {log === null && job.logPath && (
@@ -327,7 +331,8 @@ export function QueueSection({ audio }: { audio: boolean }) {
   }
   const status = useStore((st) => st.status);
   const manifest = useStore((st) => st.manifest);
-  const done = jobs.filter(j => j.state === "done").map(j => j.id);
+  const done = jobs.filter(j => j.state === "done" || j.state === "skipped").map(j => j.id);
+  const clearLabel = t(jobs.some(j => j.state === "skipped") ? "queue.clearFinished" : "queue.clearDone");
   const conc = status?.concurrency;
   const concurrency = conc?.kind === "fixed" ? conc.n : t("queue.concurrencyAuto");
   const setConc = (n: number | null) => api.setConcurrency(n === null ? { kind: "auto" } : { kind: "fixed", n }).catch((e) => toast.error(String(e)));
@@ -373,8 +378,8 @@ export function QueueSection({ audio }: { audio: boolean }) {
             <Button size="sm" onClick={() => api.setPaused(!status?.paused).catch((e) => toast.error(String(e)))}>
               {status?.paused ? t("queue.resume") : t("queue.pause")}
             </Button>
-            <HoldButton label={t("queue.clearDone")} disabled={!done.length} onConfirm={() => api.remove(done).catch((e) => toast.error(String(e)))}>
-              <span className="full-label">{t("queue.clearDone")}</span>
+            <HoldButton label={clearLabel} disabled={!done.length} onConfirm={() => api.remove(done).catch((e) => toast.error(String(e)))}>
+              <span className="full-label">{clearLabel}</span>
               <span className="short-label">{t("queue.holdShort")}</span>
             </HoldButton>
           </div>

@@ -40,6 +40,8 @@ export interface VideoSettings {
   allowBitDepthReduction: boolean;
   allowChromaSubsampling: boolean;
   hwDecode: boolean;
+  cpuRetry: boolean;
+  minSavings: number | null;
 }
 
 export type AudioMode = "copy" | "transcode" | "none";
@@ -124,7 +126,7 @@ export type JobSpec =
   | { kind: "audio"; input: string; streamIndex: number; codec: AudioFileCodec; bitrateKbps?: number; output: OutputSettings }
   | ({ kind: "extract" } & ExtractSpec);
 
-export type JobState = "waiting" | "needsInput" | "probing" | "encoding" | "muxing" | "verifying" | "done" | "cancelled" | "failed";
+export type JobState = "waiting" | "needsInput" | "probing" | "encoding" | "muxing" | "verifying" | "done" | "skipped" | "cancelled" | "failed";
 
 export interface Notice {
   code: string;
@@ -206,6 +208,8 @@ export interface Job {
   issues: Issue[];
   warnings: Notice[];
   error: JobError | null;
+  gpuFailure: JobError | null;
+  canRetryCpu: boolean;
   verify: VerifyReport | null;
   attempts: number;
   interrupted: boolean;
@@ -348,6 +352,7 @@ export interface SubtitleStream {
   bitmap: boolean;
 }
 export interface MediaInfo {
+  readableUntil?: number | null;
   path: string;
   size: number;
   formatName: string;
@@ -417,18 +422,34 @@ export interface EncoderChoice {
   gpuCodecs: string[];
 }
 
-export interface TrialResult {
+export type TrialMode = "single" | "multi" | "recommend";
+
+export interface TrialRecommendation {
+  level: number;
+  metric: "VMAF" | "SSIM";
+  threshold: number;
+  qualityMet: boolean;
+  candidates: { level: number; quality: string; estFullBytes: number; estEncodeSecs: number; score: number }[];
+}
+
+export interface TrialSample {
   output: string;
   start: number;
-  segmentSecs: number;
   encodeSecs: number;
   bytes: number;
-  sourceSegmentBytes: number | null;
-  estFullBytes: number | null;
-  speed: number | null;
   psnr: number | null;
   ssim: number | null;
   vmaf: number | null;
+}
+
+export interface TrialResult extends TrialSample {
+  samples: (TrialSample & { duration: number })[];
+  recommendation: TrialRecommendation | null;
+  segmentSecs: number;
+  sourceSegmentBytes: number | null;
+  estFullBytes: number | null;
+  estEncodeSecs: number | null;
+  speed: number | null;
   summary: PlanSummary;
   warnings: Notice[];
 }
@@ -471,4 +492,4 @@ export interface Bootstrap {
 
 export const ACTIVE_STATES: JobState[] = ["probing", "encoding", "muxing", "verifying"];
 export const isActive = (s: JobState) => ACTIVE_STATES.includes(s);
-export const isTerminal = (s: JobState) => s === "done" || s === "cancelled" || s === "failed";
+export const isTerminal = (s: JobState) => s === "done" || s === "skipped" || s === "cancelled" || s === "failed";

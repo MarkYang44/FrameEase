@@ -1128,18 +1128,20 @@ textarea {
   pointer-events: none;
 }
 .metric-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: var(--space-10);
 }
 .metric {
+  flex: 1;
+  min-width: 0;
   padding: var(--space-10) var(--space-12);
   border-radius: var(--r);
   background: var(--panel);
   border: 1px solid var(--line);
 }
 .metric__v {
-  font-size: var(--fs-xl);
+  font-size: var(--fs-lg);
   font-weight: var(--weight-strong);
 }
 .metric__l {
@@ -1357,7 +1359,19 @@ textarea {
 .trial-controls { align-items: flex-end; gap: var(--space-16); }
 .trial-controls .select { width: 100%; }
 .trial-controls > .field:first-child { max-width: min(100%, var(--field-w)); }
-.trial-controls .seg { min-width: min(100%, var(--field-short)); }
+.trial-controls > .field:last-of-type { min-width: min(100%, var(--field-short)); }
+.trial-controls:first-child > .field { flex: 1; }
+.trial-hint { align-self: center; }
+.trial-table th[scope="row"] { color: var(--text); }
+.trial-table th span { color: var(--text-3); font-size: var(--fs-xs); }
+.trial-table tr[data-chosen="true"] > :is(td,th) {
+  color: var(--accent);
+  font-weight: var(--weight-strong);
+}
+.suggestions { scroll-margin-block-start: var(--space-16); }
+.suggestions .row .grow { min-width: min(100%, var(--field-short)); }
+.trial-scores { flex-basis: 100%; gap: var(--space-4) var(--space-16); }
+.trial-scores > span { white-space: nowrap; }
 .banner { flex-wrap: wrap; }
 .issue, .notes, .block, .banner, .dialog { overflow-wrap: anywhere; }
 .page__title { letter-spacing: -0.025em; }

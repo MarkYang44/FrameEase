@@ -24,9 +24,95 @@ export async function loadSample(page: Page) {
     const { api } = await import(url!);
     api.probeFiles = async (paths: string[]) => paths.map((path) => ({ path, info: { ...media, path }, error: null }));
     api.keyframes = async () => [0, 10, 20];
-    api.extractFrame = async () => "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+    // Generated colour bars make a missing image or a broken wipe visible.
+    const canvas = document.createElement("canvas");
+    canvas.width = 640;
+    canvas.height = 360;
+    const ctx = canvas.getContext("2d")!;
+    ["#edeef2","#f8cf70","#69ccdc","#71c597","#d178a1","#de746a","#576fbc","#3c475e"].forEach((color, i) => {
+      ctx.fillStyle = color;
+      ctx.fillRect(i * 80, 0, 80, 300);
+      ctx.fillStyle = `hsl(0, 0%, ${i * 14}%)`;
+      ctx.fillRect(i * 80, 300, 80, 60);
+    });
+    const original = canvas.toDataURL();
+    const encoded = canvas.toDataURL("image/jpeg", 0.4);
+    api.extractFrame = async (_path: string, _time: number, _size: number, tag: string) => tag === "trial" ? encoded : original;
+    api.trialRun = async ({mode, start, duration, requestId}: {mode:string; start:number; duration:number; requestId:number}) => {
+      sessionStorage.setItem("trial-request", JSON.stringify({mode, start, duration, requestId}));
+      const span = mode === "single" ? duration : duration / 3;
+      const samples = (mode === "single" ? [start] : [5,15,25].map(t => t - span / 2)).map((time, i) => ({
+        output: "/samples/trial-" + i + ".mp4", start: time, duration: span, bytes: 9_000,
+        encodeSecs: 1.23, vmaf: 94 + i, ssim: 0.98, psnr: 39.1,
+      }));
+      const total = samples.length;
+      const video = window.__fe.getState().settings!.video;
+      const gpu = video.speed === "gpu";
+      const best = video.codec === "hevc" ? 70 : 75;
+      return {
+        ...samples[0], samples, segmentSecs: duration, encodeSecs: 1.23 * total, speed: 2.71,
+        bytes: 9_000 * total, sourceSegmentBytes: 41_152, estFullBytes: 81_000, estEncodeSecs: 11.1,
+        summary: {lossless: false}, warnings: [], vmaf: 95,
+        recommendation: mode === "recommend" ? {
+          level: 50, metric: "VMAF", threshold: 93, qualityMet: true,
+          candidates: [25, 50, 75].map((level,i) => ({
+            level, quality: gpu ? "q:" + Math.round(best - level * 0.3) : "crf:" + (19+i*4),
+            estFullBytes: 121_000 - 40_000*i, estEncodeSecs: 12.1-i, score: [96.411,94,89.7][i],
+          })),
+        } : null,
+      };
+    };
   }, media);
   return media;
+}
+
+export async function simulateMissedGoal(page: Page) {
+  await page.evaluate(async () => {
+    const url = performance.getEntriesByType("resource").map(r => r.name).find(u => new URL(u).pathname === "/src/lib/api.ts");
+    const {api} = await import(url!);
+    const run = api.trialRun;
+    api.trialRun = async (args: unknown) => {
+      const result = await run(args);
+      result.recommendation.qualityMet = false;
+      result.recommendation.level = 25;
+      result.estFullBytes = 150_000;
+      result.vmaf = 91;
+      for (const c of result.recommendation.candidates) {
+        c.score -= 6;
+        c.estFullBytes += 29_000;
+      }
+      return result;
+    };
+    api.extractFrame = async () => { throw new Error("no frame"); };
+  });
+}
+
+export async function showRecoveryJobs(page: Page) {
+  await page.evaluate(async () => {
+    const url = performance.getEntriesByType("resource").map(r => r.name).find(u => new URL(u).pathname === "/src/lib/api.ts");
+    const { api } = await import(url!);
+    api.resolve = async (id: string, fix: string) => {
+      sessionStorage.setItem("recovery", id + "/" + fix);
+      return true;
+    };
+    const state = window.__fe.getState();
+    const done = Object.values(state.jobs).find(j => j.state === "done")!;
+    const error = { code: "verifyFailed", params: { checks: "decode", encoder: "h264_videotoolbox" }, stage: "verifying" as const, detail: "Invalid data" };
+    const source = { ...done, output: null, plannedOutput: null, outputSize: null };
+    const spec = structuredClone(done.spec);
+    if (spec.kind !== "convert") throw new Error("Expected a video job");
+    spec.settings.video.codec = "h264";
+    spec.settings.video.speed = "gpu";
+    window.__fe.setState({
+      jobs: { ...state.jobs,
+        gpu: { ...source, spec, id: "gpu", name: "Workshop 01.mp4", state: "failed", canRetryCpu: true, error, verify: null, plan: { ...done.plan!, hw: true, encoder: "h264_videotoolbox", quality: "q:70", video: "h264" } },
+        skip: { ...source, id: "skip", name: "Workshop 02.mp4", state: "skipped", warnings: [{code:"savingsNotMet", params:{min:"10",bytes:"470000000"}}] },
+        recovered: { ...done, spec, id: "recovered", name: "Workshop 03.mp4", output: "/samples/Workshop 03_h264.mp4",
+          plan: { ...done.plan!, encoder: "libx264", quality: "crf:23", video: "h264" }, attempts: 2, gpuFailure: error },
+      },
+      order: ["gpu", "skip", "recovered", ...state.order],
+    });
+  });
 }
 
 // Keep all sample jobs in the browser's mock store. No desktop bridge or files.

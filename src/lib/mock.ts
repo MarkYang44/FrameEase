@@ -25,6 +25,8 @@ const settings = (): JobSettings => ({
     allowBitDepthReduction: false,
     allowChromaSubsampling: false,
     hwDecode: true,
+    cpuRetry: false,
+    minSavings: null,
   },
   audio: { mode: "copy", codec: "aac", bitrateKbps: 192, tracks: "all", trackList: [], onIncompatible: "ask" },
   subtitles: { mode: "keep", burn: null, external: [] },
@@ -54,6 +56,8 @@ function job(id: string, name: string, state: JobState, extra: Partial<Job> = {}
     issues: [],
     warnings: [],
     error: null,
+    gpuFailure: null,
+    canRetryCpu: false,
     verify: null,
     attempts: 1,
     interrupted: false,
@@ -171,11 +175,15 @@ export async function invoke<T>(cmd: string, args?: Record<string, unknown>): Pr
     case "describe_settings": {
       const s = args!.settings as JobSettings;
       const enc = { h264: ["libx264", "x264", 23], hevc: ["libx265", "x265", 25], av1: ["libsvtav1", "SVT-AV1", 34], ffv1: ["ffv1", "FFV1", 0] }[s.video.codec];
+      const gpu = s.video.speed === "gpu";
+      const best = s.video.codec === "hevc" ? 70 : 75;
       return {
-        encoder: enc[0],
-        label: s.video.speed === "gpu" ? "Apple VideoToolbox" : enc[1],
-        hardware: s.video.speed === "gpu",
-        quality: { kind: "CRF", value: Number(enc[2]) + Math.round((s.video.level - 50) / 7), min: 0, max: 51, lowerIsBetter: true, atBest: 16, atSmallest: 30 },
+        encoder: gpu ? s.video.codec + "_videotoolbox" : enc[0],
+        label: gpu ? "Apple VideoToolbox" : enc[1],
+        hardware: gpu,
+        quality: gpu
+          ? { kind: "q:v", value: Math.round(best - s.video.level * 0.3), min: 1, max: 100, lowerIsBetter: false, atBest: best, atSmallest: best - 30 }
+          : { kind: "CRF", value: Number(enc[2]) + Math.round((s.video.level - 50) / 7), min: 0, max: 51, lowerIsBetter: true, atBest: 16, atSmallest: 30 },
         twoPass: s.video.codec !== "av1",
         bitrate: true,
         losslessCapable: true,

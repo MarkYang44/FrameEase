@@ -1,4 +1,4 @@
-import { captureAudioJobs, loadSample } from "./sample";
+import { captureAudioJobs, loadSample, showRecoveryJobs, simulateMissedGoal } from "./sample";
 import { expect, test, type Page } from "@playwright/test";
 import type { useStore } from "../../src/lib/store";
 import type { MediaInfo } from "../../src/lib/types";
@@ -413,6 +413,85 @@ test("trial selection clears finished frames and ignores a superseded encode", a
   expect(await page.evaluate(() => sessionStorage.getItem("frames"))).toBe("/samples/A.mp4|/samples/A.mp4.trial|/samples/B.mp4|/samples/B.mp4.trial|");
   await page.getByRole("radio", { name: "5 秒", exact: true }).click();
   await expect(metrics).toHaveCount(0);
+});
+
+test("sampled trial and explicit quality selection leave queued snapshots untouched", async ({ page }) => {
+  await stagePair(page);
+  const snapshot = await page.evaluate(() => Object.values(window.__fe.getState().jobs).map(j => j.spec));
+  await page.getByRole("radio", { name: "高画质" }).click();
+  await page.getByRole("button", { name: "试压", exact: true }).click();
+  const dialog = page.locator(".dialog");
+  await dialog.locator('[data-value="multi"]').click();
+  await dialog.locator(".trial-run").click();
+  await expect(dialog.locator(".metric-grid")).toContainText("整片预估耗时");
+  expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem("trial-request")!))).toMatchObject({mode:"multi", duration:10});
+  await dialog.locator('[data-value="2"]').click();
+  await expect(dialog.locator('[data-value="2"]')).toBeChecked();
+  await expect(dialog.locator(".compare img")).toHaveCount(2);
+  await dialog.locator('[data-value="recommend"]').click();
+  await expect(dialog.locator(".compare")).toHaveCount(0);
+  await dialog.locator(".trial-run").click();
+  await expect(dialog.locator("tbody tr")).toHaveCount(3);
+  await expect(dialog.locator('[data-chosen="true"]')).toContainText("均衡");
+  expect(await page.evaluate(() => window.__fe.getState().settings!.video.level)).toBe(25);
+  await dialog.getByRole("button", { name:"应用到全部待处理文件" }).click();
+  await expect(page.locator('.inspector [data-value="balanced"]').first()).toBeChecked();
+  expect(await page.evaluate(() => Object.values(window.__fe.getState().jobs).map(j => j.spec))).toEqual(snapshot);
+  await page.locator(".start-bar button").click();
+  const jobs = await page.evaluate(() => JSON.parse(sessionStorage.getItem("batch")!));
+  expect(jobs).toHaveLength(2);
+  for (const job of jobs) expect(job.settings.video).toMatchObject({level:50,rate:{kind:"level"}});
+});
+
+test("missed quality targets and unreadable frames warn without applying a preset", async ({ page }) => {
+  await stagePair(page);
+  await page.getByRole("radio", { name: "小体积" }).click();
+  await page.getByRole("button", { name: "试压", exact: true }).click();
+  await page.locator('.dialog [data-value="recommend"]').click();
+  await page.locator(".trial-run").click();
+  await expect(page.locator(".compare img")).toHaveCount(2);
+  await simulateMissedGoal(page);
+  await page.locator(".trial-run").click();
+  await expect(page.locator(".dialog")).toContainText("没有档位");
+  await expect(page.locator(".dialog")).toContainText("预计结果比原文件");
+  await expect(page.locator(".dialog")).toContainText("无法读取这帧");
+  await expect(page.locator(".compare img")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  expect(await page.evaluate(() => window.__fe.getState().settings!.video.level)).toBe(75);
+});
+
+test("eligibility, size limits and CPU retry follow the selected conversion settings", async ({ page }) => {
+  await stagePair(page);
+  const guard = page.getByRole("checkbox", { name: /节省比例/ });
+  await expect(guard).not.toBeChecked();
+  await guard.check();
+  const minimum = page.getByRole("slider", {name:"最低节省比例"});
+  await expect(minimum).toHaveValue("10");
+  await minimum.press("ArrowRight");
+  await expect(page.locator(".summary")).toContainText("11%");
+  const rife = page.getByRole("checkbox", {name:/RIFE/});
+  await rife.check();
+  await expect(guard).toHaveCount(0);
+  await expect(page.locator(".summary")).not.toContainText("11%");
+  await page.getByRole("button", { name: "试压", exact: true }).click();
+  await page.locator('.dialog [data-value="recommend"]').click();
+  await expect(page.locator(".trial-run")).toBeDisabled();
+  await expect(page.locator(".dialog .issue")).toContainText("SDR");
+  await page.keyboard.press("Escape");
+  await rife.uncheck();
+  await page.locator('.inspector [data-value="gpu"]').click();
+  const cpu = page.getByRole("checkbox", { name: /CPU/ });
+  await expect(cpu).not.toBeChecked();
+  await cpu.check();
+  await page.locator(".start-bar button").click();
+  const jobs = await page.evaluate(() => JSON.parse(sessionStorage.getItem("batch")!));
+  expect(jobs[0].settings.video).toMatchObject({minSavings:11,cpuRetry:true,speed:"gpu"});
+  await showRecoveryJobs(page);
+  await expect(page.locator('[data-state="skipped"]')).toContainText("节省不足 10%");
+  await expect(page.locator('[data-state="skipped"]').getByRole("button", {name:"打开"})).toHaveCount(0);
+  await expect(page.locator(".notes").filter({hasText:"已改用 CPU"})).toContainText("完整解码");
+  await page.getByRole("button", {name:"改用 CPU 重试"}).click();
+  expect(await page.evaluate(() => sessionStorage.getItem("recovery"))).toBe("gpu/retryCpu");
 });
 
 test("paused batches are queued without starting other tasks", async ({ page }) => {
