@@ -240,6 +240,23 @@ test("render and inspect FrameEase layouts", async ({context}, info) => {
             await closeNotification(page);
             await flac.evaluate(e => e.scrollIntoView({block:"center"}));
             await snap("audio-flac-queue");
+            await page.evaluate(() => {
+              const { jobs } = window.__fe.getState();
+              const [done, active, waiting] = Object.values(jobs).filter(j => j.spec.kind === "audio");
+              if (done.spec.kind !== "audio") throw new Error("Missing audio sample");
+              const source = { ...Object.values(jobs).find(j => j.source)!.source!, container: "wav", video: null, size: 13_100_000 };
+              const name = "Studio - chapter 001.wav";
+              window.__fe.setState({jobs: {
+                ...jobs,
+                [done.id]: { ...done, name, spec: { ...done.spec, input: "/samples/" + name }, source, elapsedMs: 1200 },
+                [active.id]: { ...active, state: "encoding", progress: 0.4, verify: null, output: null, outputSize: null },
+                [waiting.id]: { ...waiting, state: "waiting", progress: 0, verify: null, output: null, outputSize: null },
+              }});
+            });
+            const stats = page.locator(".work .batch-progress");
+            await expect(stats).toContainText(/预计剩余|About .* left/);
+            await stats.evaluate(e => e.scrollIntoView({block:"start"}));
+            await snap("audio-progress");
             await stageAlbum(page);
             await page.locator(".work").evaluate(e => e.scrollTop = 0);
             if (split) await output.click();

@@ -938,6 +938,7 @@ async fn audio_batch_guards_outputs_and_remembers_only_unchanged_successes() {
     assert_eq!(r.engine.enqueue_batch(vec![default.clone()], true), [None]);
     r.engine.set_paused(false);
     let jobs = wait_terminal(&r.engine, &ids.into_iter().flatten().collect::<Vec<_>>(), T).await;
+    assert!(jobs.iter().all(|j| j.created_at == jobs[0].created_at));
     assert_done(&jobs[0]);
     assert_done(&jobs[2]);
     assert_eq!(jobs[1].state, JobState::Skipped);

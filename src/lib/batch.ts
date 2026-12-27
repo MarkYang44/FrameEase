@@ -15,26 +15,37 @@ export function comparable({ source, spec }: Job) {
 /** Equal weight per task, including verification. Retained history contributes
  * to totals, never to the speed estimate for a new batch. */
 export function batchStats(jobs: Job[], paused = false) {
-  let finished = 0, progress = 0, waiting = 0, full = 0;
+  const batch = jobs.find(j => isActive(j.state))?.createdAt;
+  const active: Job[] = [];
+  let finished = 0, progress = 0, waiting = 0, samples = 0, elapsed = 0;
   let saved: number | null = null;
   let unknown = paused;
-  const lanes: number[] = [];
   for (const job of jobs) {
     if (isTerminal(job.state)) {
       finished++;
-      if (job.state === "done" && job.verify?.ok && job.source?.size && job.outputSize != null && comparable(job)) {
+      if (!job.verify?.ok || (job.state !== "done" && job.state !== "skipped")) continue;
+      if (batch != null && job.createdAt === batch && job.elapsedMs > 0) {
+        elapsed += job.elapsedMs / 1000;
+        samples++;
+      }
+      if (job.state === "done" && job.source?.size && job.outputSize != null && comparable(job)) {
         saved = (saved ?? 0) + job.source.size - job.outputSize;
       }
     } else if (isActive(job.state)) {
       progress += job.progress;
-      const eta = job.stats.etaSecs;
-      if (eta == null || job.progress >= 1) unknown = true;
-      else {
-        lanes.push(eta);
-        full += eta / (1 - job.progress);
-      }
+      active.push(job);
     } else if (job.state === "waiting") waiting++;
     else unknown = true;
+  }
+  // Short tracks can finish before the first reliable encoder speed reading.
+  const lanes: number[] = [];
+  let full = 0;
+  for (const job of active) {
+    const left = 1 - job.progress;
+    const eta = job.stats.etaSecs ?? (samples && job.createdAt === batch ? elapsed / samples * left : null);
+    if (eta == null || left <= 0) { unknown = true; break; }
+    lanes.push(eta);
+    full += eta / left;
   }
   // The scheduler runs at most a handful of workers. Assign waiting jobs to
   // the first available worker, as an estimate for similarly sized inputs.

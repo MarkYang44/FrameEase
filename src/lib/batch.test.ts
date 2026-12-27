@@ -75,3 +75,15 @@ it("estimates the remaining queue from active work and suppresses uncertain ETAs
   expect(batchStats([job("probing")]).eta).toBeNull();
   expect(batchStats([running, running, job("waiting"), job("waiting")]).eta).toBe(30);
 });
+
+it("uses verified timings from the same batch for short tracks without a live ETA", () => {
+  const active = job("encoding", {createdAt:30, progress:0.5});
+  const list = [job("done", {createdAt:10}), active, job("waiting", {createdAt:30})];
+  expect(batchStats(list).eta).toBeNull();
+  list.push(job("done", {createdAt:30, elapsedMs:1200}), job("skipped", {createdAt:30, elapsedMs:800}));
+  expect(batchStats(list).eta).toBeCloseTo(1.5);
+  expect(batchStats(list, true).eta).toBeNull();
+  expect(batchStats([...list, job("needsInput")]).eta).toBeNull();
+  expect(batchStats([...list, job("failed", {createdAt:30})]).eta).toBeCloseTo(1.5);
+  expect(batchStats([...list, job("encoding", {createdAt:40})]).eta).toBeNull();
+});

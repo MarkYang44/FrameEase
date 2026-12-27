@@ -178,6 +178,7 @@ impl Engine {
     /// A new level, track or destination is always an intentional new export.
     pub fn enqueue_batch(&self, specs: Vec<JobSpec>, unique: bool) -> Vec<Option<JobId>> {
         let _batch = lock(&self.inner.enqueue_lock);
+        let created_at = now_ms(); // One timestamp per submission for queue timing estimates.
         let mut ids = Vec::with_capacity(specs.len());
         let mut created = Vec::new();
         // Snapshot only jobs for these inputs. File checks must not hold the queue lock.
@@ -199,7 +200,7 @@ impl Engine {
                 ids.push(None);
                 continue;
             }
-            let job = Job::new(uuid::Uuid::new_v4().to_string(), spec, now_ms());
+            let job = Job::new(uuid::Uuid::new_v4().to_string(), spec, created_at);
             if let Some(list) = matches { list.push(job.clone()); }
             ids.push(Some(job.id.clone()));
             created.push(job);
