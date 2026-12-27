@@ -338,7 +338,7 @@ export function TrialDialog({ open, onClose }: { open: boolean; onClose: () => v
                 )}
               </div>
               <p className="small muted" style={{ margin: 0 }}>
-                {t("trial.estimateHint")} {result.warnings.some((w) => w.code === "rifeActive") ? t("rife.trial") : result.summary.lossless ? t("trial.losslessHint") : hasScores ? t("trial.metricsHint") : t("trial.unscored")}
+                {t(result.sizeFromBitrate ? "trial.budgetHint" : "trial.estimateHint")} {result.warnings.some((w) => w.code === "rifeActive") ? t("rife.trial") : result.summary.lossless ? t("trial.losslessHint") : hasScores ? t("trial.metricsHint") : t("trial.unscored")}
               </p>
               {result.samples?.length > 1 && (
                 <Field label={t("trial.parts")}>

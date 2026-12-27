@@ -448,6 +448,7 @@ export interface TrialResult extends TrialSample {
   segmentSecs: number;
   sourceSegmentBytes: number | null;
   estFullBytes: number | null;
+  sizeFromBitrate: boolean;
   estEncodeSecs: number | null;
   speed: number | null;
   summary: PlanSummary;

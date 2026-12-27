@@ -49,14 +49,16 @@ export async function loadSample(page: Page) {
       const video = window.__fe.getState().settings!.video;
       const gpu = video.speed === "gpu";
       const best = video.codec === "hevc" ? 70 : 75;
+      const estimate = video.rate.kind === "targetSize" ? Math.round(video.rate.megabytes * 999_600) : 81_000;
       return {
         ...samples[0], samples, segmentSecs: duration, encodeSecs: 1.23 * total, speed: 2.71,
-        bytes: 9_000 * total, sourceSegmentBytes: 41_152, estFullBytes: 81_000, estEncodeSecs: 11.1,
+        bytes: Math.round(estimate * duration / 30), sourceSegmentBytes: 41_152, estFullBytes: estimate, estEncodeSecs: 11.1,
+        sizeFromBitrate: video.rate.kind === "bitrate" || video.rate.kind === "targetSize",
         summary: {lossless: false}, warnings: [], vmaf: 95,
         recommendation: mode === "recommend" ? {
           level: 50, metric: "VMAF", threshold: 93, qualityMet: true,
           candidates: [25, 50, 75].map((level,i) => ({
-            level, quality: gpu ? "q:" + Math.round(best - level * 0.3) : "crf:" + (19+i*4),
+            level, quality: gpu ? "q:" + Math.round(best - level * 0.3) : "crf:" + (19.5+i*3.5),
             estFullBytes: 121_000 - 40_000*i, estEncodeSecs: 12.1-i, score: [96.411,94,89.7][i],
           })),
         } : null,

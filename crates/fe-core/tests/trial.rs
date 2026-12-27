@@ -47,7 +47,11 @@ async fn target_size_trial_uses_the_whole_video_budget() {
         args.settings.video.rate = RateControl::TargetSize { megabytes: 3.0, two_pass };
         let result = trial::run_trial(&ffmpeg(), &caps, &args, work.path(), &CancellationToken::new()).await.unwrap();
         let estimate = result.est_full_bytes.unwrap();
-        assert!((2_000_000..4_500_000).contains(&estimate), "20s source, 5s trial, 3 MB total target, got {estimate}");
+        assert!(result.size_from_bitrate);
+        assert_eq!(Some(estimate), result.summary.est_size);
+        assert!((2_990_000..=3_000_000).contains(&estimate), "20s source, 5s trial, 3 MB total target, got {estimate}");
+        // Check the actual sample independently from the full-job estimate.
+        assert!((400_000..1_250_000).contains(&result.bytes), "5s sample used {} bytes", result.bytes);
     }
     args.settings.video.rate = RateControl::TargetSize { megabytes: 0.2, two_pass: false };
     let err = trial::run_trial(&ffmpeg(), &caps, &args, work.path(), &CancellationToken::new()).await.unwrap_err();
@@ -109,6 +113,7 @@ async fn three_samples_cover_the_source_and_recommend_real_settings() {
     assert_eq!(ticks, (0..=9).map(|i| (i, 9)).collect::<Vec<_>>());
     assert_eq!(r.samples.len(), 3);
     assert_eq!(r.segment_secs, 3.0);
+    assert!(!r.size_from_bitrate);
     assert_eq!(r.bytes, r.samples.iter().map(|p| p.bytes).sum::<u64>());
     assert_eq!(r.est_full_bytes.unwrap(), (r.bytes as f64 * 20.0 / 3.0).round() as u64);
     assert!(r.est_encode_secs.unwrap() > r.encode_secs * 6.0);
@@ -140,12 +145,40 @@ async fn multi_uses_full_budget_and_can_be_cancelled_between_samples() {
     let token = CancellationToken::new();
     let r = trial::analyze(&ffmpeg(), &cap, &args, work.path(), &token, trial::TrialMode::Multi, |_, _| {}).await.unwrap();
     assert_eq!(r.samples.len(), 3);
-    assert!(r.est_full_bytes.unwrap() < 5_000_000);
+    assert!(r.size_from_bitrate);
+    assert_eq!(r.est_full_bytes, r.summary.est_size);
+    assert!((2_990_000..=3_000_000).contains(&r.est_full_bytes.unwrap()));
+    assert!(r.bytes < 1_800_000);
     assert!(r.recommendation.is_none());
     let err = trial::analyze(&ffmpeg(), &cap, &args, work.path(), &token, trial::TrialMode::Recommend, |_, _| {}).await.unwrap_err();
     assert!(matches!(err, TrialError::Rejected(n) if n.code == "trialNotComparable"));
     let err = trial::analyze(&ffmpeg(), &cap, &args, work.path(), &token, trial::TrialMode::Multi, |i, _| if i == 1 { token.cancel(); }).await.unwrap_err();
     assert!(matches!(err, TrialError::Cancelled));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn average_rate_trial_uses_planned_size_until_the_entire_clip_is_measured() {
+    let work = tempfile::tempdir().unwrap();
+    let caps = capabilities().await;
+    let mut args = req(VideoCodec::H264, VideoMode::Lossy);
+    args.settings.video.rate = RateControl::Bitrate { kbps: 1000, two_pass: false };
+    args.settings.video.speed = Speed::Fast;
+    args.settings.video.hw_decode = false;
+    args.settings.trim = Some(Trim { start: 3.0, end: Some(8.0) });
+    args.metrics = false;
+    args.start = 0.5;
+    let token = CancellationToken::new();
+    let partial = trial::run_trial(&ffmpeg(), &caps, &args, work.path(), &token).await.unwrap();
+    assert_eq!(partial.start, 3.5);
+    assert!(partial.size_from_bitrate);
+    assert_eq!(partial.est_full_bytes, partial.summary.est_size);
+    assert!((630_000..900_000).contains(&partial.est_full_bytes.unwrap()));
+    args.duration = 10.0;
+    let whole = trial::run_trial(&ffmpeg(), &caps, &args, work.path(), &token).await.unwrap();
+    assert!(!whole.size_from_bitrate);
+    assert_eq!(whole.start, 3.0);
+    assert_eq!(whole.segment_secs, 5.0);
+    assert_eq!(whole.est_full_bytes, Some(whole.bytes));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -80,6 +80,9 @@ pub struct TrialResult {
     pub bytes: u64,
     pub source_segment_bytes: Option<u64>,
     pub est_full_bytes: Option<u64>,
+    /// True when the size estimate uses the full job's resolved audio and
+    /// video rates. Starting a new GOP in every sample biases short ABR trials.
+    pub size_from_bitrate: bool,
     pub est_encode_secs: Option<f64>,
     pub speed: Option<f64>,
     pub psnr: Option<f64>,
@@ -224,13 +227,19 @@ pub async fn analyze(
         let segment_secs: f64 = samples.iter().map(|p| p.duration).sum();
         let encode_secs: f64 = samples.iter().map(|p| p.encode_secs).sum();
         let bytes = samples.iter().map(|p| p.bytes).sum::<u64>();
+        // A complete sample already has a measured size. For partial ABR
+        // trials use the planned rate across the full duration, including
+        // audio and muxing, instead of scaling repeated encoder startup costs.
+        let budget = full.summary.est_size.filter(|_| full.video_kbps.is_some()
+            && total.is_some_and(|d| d > segment_secs + 0.001));
         let mean = |field: fn(&Sample) -> Option<f64>| {
             samples.iter().map(field).sum::<Option<f64>>().map(|sum| sum / samples.len() as f64)
         };
         trials.push(TrialResult {
             output: samples[0].output.clone(), start: samples[0].start, segment_secs, encode_secs, bytes,
             source_segment_bytes: media.duration.filter(|&d| d > 0.0).map(|d| (media.size as f64 * segment_secs / d) as u64),
-            est_full_bytes: total.map(|d| (bytes as f64 * d / segment_secs).round() as u64),
+            est_full_bytes: budget.or_else(|| total.map(|d| (bytes as f64 * d / segment_secs).round() as u64)),
+            size_from_bitrate: budget.is_some(),
             est_encode_secs: total.map(|d| encode_secs * d / segment_secs),
             speed: (encode_secs > 0.0).then(|| segment_secs / encode_secs),
             psnr: mean(|p| p.psnr), ssim: mean(|p| p.ssim), vmaf: mean(|p| p.vmaf),

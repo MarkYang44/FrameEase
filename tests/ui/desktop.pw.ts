@@ -443,6 +443,22 @@ test("sampled trial and explicit quality selection leave queued snapshots untouc
   for (const job of jobs) expect(job.settings.video).toMatchObject({level:50,rate:{kind:"level"}});
 });
 
+test("target-size trial separates planned file size from measured sample data", async ({page}) => {
+  await stagePair(page);
+  await page.evaluate(() => window.__fe.getState().updateSettings(s => {
+    s.video.rate = { kind: "targetSize", megabytes: 3, twoPass: true };
+  }));
+  await page.getByRole("button", { name: "试压", exact: true }).click();
+  await page.locator('.dialog [data-value="multi"]').click();
+  await page.locator(".trial-run").click();
+  await expect(page.locator(".dialog")).toContainText("按视频和音频码率估算");
+  await expect(page.locator(".metric-grid")).toContainText("样片体积");
+  await page.locator('.dialog [data-value="recommend"]').click();
+  await expect(page.locator(".trial-run")).toBeDisabled();
+  await page.keyboard.press("Escape");
+  expect(await page.evaluate(() => window.__fe.getState().settings!.video.rate)).toEqual({kind:"targetSize",megabytes:3,twoPass:true});
+});
+
 test("missed quality targets and unreadable frames warn without applying a preset", async ({ page }) => {
   await stagePair(page);
   await page.getByRole("radio", { name: "小体积" }).click();

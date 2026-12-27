@@ -73,6 +73,20 @@ test("render and inspect FrameEase layouts", async ({context}, info) => {
   try {
     await Promise.all(sizes.map(async ([width, height]) => {
       const page = await context.newPage();
+      // Navigation updates the view before React installs its drop handler.
+      // Never deliver the fixture to the previous page while effects flush.
+      const switchDropTarget = async (click: () => Promise<void>) => {
+        const previous = await page.evaluateHandle(() => window.__fe.getState().dropHandler);
+        try {
+          await click();
+          await page.waitForFunction(old => {
+            const handler = window.__fe.getState().dropHandler;
+            return !!handler && handler !== old;
+          }, previous);
+        } finally {
+          await previous.dispose();
+        }
+      };
       page.on("pageerror", error => errors.push(error.message));
       for (const [locale, theme] of modes) {
         const snap = (state: string) => capture(page, [width,locale,theme,state].join("-"));
@@ -155,17 +169,33 @@ test("render and inspect FrameEase layouts", async ({context}, info) => {
         await page.keyboard.press("Escape");
         await page.locator(".dialog").waitFor({state:"hidden"});
         await loadSample(page);
+        await page.evaluate(() => window.__fe.getState().updateSettings(s => {
+          s.video.rate = {kind:"targetSize", megabytes:3, twoPass:false};
+        }));
+        await page.locator(".toolbar button:last-child").click();
+        await page.locator('.dialog [data-value="multi"]').click();
+        await page.locator(".trial-run").click();
+        const budget = page.getByText(/按视频和音频码率估算|planned video and audio bitrates/);
+        await page.locator(".compare img").first().waitFor();
+        await budget.evaluate(e => e.scrollIntoView({block:"center"}));
+        await snap("bitrate-budget");
+        await page.keyboard.press("Escape");
+        await page.locator(".dialog").waitFor({state:"hidden"});
+        await page.evaluate(() => window.__fe.getState().updateSettings(s => {
+          s.video.rate = {kind:"level"};
+        }));
         await showRecoveryJobs(page);
         await page.locator('.item[data-state="failed"]').first().evaluate(e => e.scrollIntoView({block:"start"}));
         await snap("recovery");
         await page.locator('.item[data-state="skipped"]').first().evaluate(e => e.scrollIntoView({block:"start"}));
         await snap("skipped");
         for (const [index, view] of ["audio","trim","mux","info","settings"].entries()) {
-          await nav.nth(index + 1).click();
+          const selectView = () => nav.nth(index + 1).click();
+          if (view === "settings") await selectView();
+          else await switchDropTarget(selectView);
           if (view === "audio") {
             await expect(page.locator(".drop")).toBeVisible();
             await snap("audio-empty");
-            await page.waitForFunction(() => !!window.__fe.getState().dropHandler);
             await page.evaluate(() => window.__fe.getState().dropHandler?.([
               "/samples/Studio recording - chapter 001.mp4", "/samples/" + "Stereo sound field - ".repeat(5) + "002.mkv",
             ]));
@@ -200,14 +230,13 @@ test("render and inspect FrameEase layouts", async ({context}, info) => {
             continue;
           }
           if (view !== "settings") {
-            await page.waitForFunction(() => !!window.__fe.getState().dropHandler);
             await page.evaluate(() => window.__fe.getState().dropHandler?.(["/samples/Studio recording - chapter 001.mp4"]));
             await expect(page.locator(".page__inner")).toContainText("001.mp4");
             if (view === "trim") await page.locator(".frame img").first().waitFor();
           }
           await snap(view);
           if (view === "mux") {
-            await page.getByRole("tab").last().click();
+            await switchDropTarget(() => page.getByRole("tab").last().click());
             await page.evaluate(() => window.__fe.getState().dropHandler?.(["/samples/input.mp4"]));
             await page.locator(".table").waitFor();
             await snap("extract");

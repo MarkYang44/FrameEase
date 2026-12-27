@@ -92,7 +92,7 @@ Switch language at **Settings → Appearance → Language**. Use **Trim**, **Tra
 
 ### Picking a quality setting
 
-In **Trial encode**, use **Single** for a difficult scene or **Sampled** to spread 5, 10 or 20 seconds across the beginning, middle and end. Short clips use their full length. Target-size trials use the bitrate budget of the entire job, including audio. Estimates depend on the scenes sampled and exclude verification time.
+In **Trial encode**, use **Single** for a difficult scene or **Sampled** to spread 5, 10 or 20 seconds across the beginning, middle and end. Short clips use their full length. Size and bitrate targets use the full job’s video and audio budget to estimate file size. Quality-based estimates depend on the scenes sampled. Time estimates exclude verification.
 
 **Suggest** tests three quality presets on the selected file. It picks the smallest estimate that scores at least 93 VMAF in every sample, falling back to 0.96 SSIM when VMAF is unavailable. If none qualify, it flags the closest match. Review the frames before applying the setting to all staged files. Queued jobs keep their settings. Suggestions are available for lossy SDR quality modes without cropping, rotation, frame-rate changes, RIFE or burned-in subtitles.
 
