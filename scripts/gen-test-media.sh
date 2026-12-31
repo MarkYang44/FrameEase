@@ -79,11 +79,10 @@ ff -f lavfi -i "testsrc2=size=640x360:rate=30,format=yuvj420p" -f lavfi -i "$A" 
 ff -f lavfi -i "testsrc2=size=1280x720:rate=30,format=yuv420p" -f lavfi -i "$A" -t 20 \
    -c:v libx264 -preset veryfast -crf 23 -c:a aac -b:a 128k long_720p.mp4
 
-# 13. Corrupt inputs: truncated MP4 (no moov) and random bytes with a video extension
+# 13. Truncated MP4 (no moov)
 ff -f lavfi -i "$V" -f lavfi -i "$A" -t 3 -c:v libx264 -preset veryfast -c:a aac nofaststart.mp4
 head -c 60000 nofaststart.mp4 > corrupt_truncated.mp4
 rm -f nofaststart.mp4
-head -c 200000 /dev/urandom > corrupt_random.mkv
 
 # 13b. Index intact, data cut off (an unfinished download): moov at the front declares
 # 10 s, but only the first ~55% of the file is present.

@@ -199,12 +199,19 @@ async fn cancelling_a_running_job_cleans_up_and_the_queue_continues() {
     r.engine.cancel(&ids[0]);
 }
 
+// Random bytes can look like a decodable raw H.263 stream to FFmpeg.
+fn invalid_mkv(r: &Rig) -> PathBuf {
+    let path = r.dir.path().join("invalid.mkv");
+    std::fs::write(&path, b"FrameEase test fixture: this file contains no media.\n").unwrap();
+    path
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn corrupt_inputs_fail_individually() {
     let r = rig().await;
     let ids = r.engine.enqueue(vec![
         convert(media("corrupt_truncated.mp4"), VideoCodec::H264, VideoMode::Lossy, Container::Mp4, &r.out_dir()),
-        convert(media("corrupt_random.mkv"), VideoCodec::Av1, VideoMode::Lossy, Container::Mp4, &r.out_dir()),
+        convert(invalid_mkv(&r), VideoCodec::Av1, VideoMode::Lossy, Container::Mp4, &r.out_dir()),
         convert(r.dir.path().join("does-not-exist.mp4"), VideoCodec::Av1, VideoMode::Lossy, Container::Mp4, &r.out_dir()),
         convert(media("h264_aac.mp4"), VideoCodec::H264, VideoMode::Lossy, Container::Mp4, &r.out_dir()),
     ]);
@@ -212,6 +219,7 @@ async fn corrupt_inputs_fail_individually() {
     assert_eq!(jobs[0].state, JobState::Failed);
     assert_eq!(jobs[0].error.as_ref().unwrap().notice.code, "inputCorrupt");
     assert_eq!(jobs[1].state, JobState::Failed);
+    assert_eq!(jobs[1].error.as_ref().unwrap().notice.code, "inputCorrupt");
     assert_eq!(jobs[2].error.as_ref().unwrap().notice.code, "inputMissing");
     assert_done(&jobs[3]);
 }
@@ -521,7 +529,7 @@ async fn adding_video_does_not_resume_paused_audio() {
 #[tokio::test(flavor = "multi_thread")]
 async fn filtered_batch_retry_respects_pause_snapshots_and_terminal_states() {
     let r = rig().await;
-    let invalid = convert(media("corrupt_random.mkv"), VideoCodec::H264, VideoMode::Lossy, Container::Mp4, &r.out_dir());
+    let invalid = convert(invalid_mkv(&r), VideoCodec::H264, VideoMode::Lossy, Container::Mp4, &r.out_dir());
     let good = convert(media("h264_aac.mp4"), VideoCodec::H264, VideoMode::Copy, Container::Mp4, &r.out_dir());
     let ids = r.engine.enqueue(vec![invalid.clone(), good.clone(), invalid.clone()]);
     let jobs = wait_terminal(&r.engine, &ids, T).await;
