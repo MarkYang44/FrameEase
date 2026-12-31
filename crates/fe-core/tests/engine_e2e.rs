@@ -359,6 +359,46 @@ async fn incompatible_audio_waits_for_a_decision() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn hevc_with_conflicting_mp4_color_uses_decoded_tags_when_transcoding() {
+    let r = rig().await;
+    let input = r.dir.path().join("conflicting-color.mp4");
+    // MP4 advertises full-range RGB, but the HEVC frames carry limited-range YUV.
+    assert!(std::process::Command::new(ffmpeg().ffmpeg)
+        .args(["-v", "error", "-f", "lavfi", "-i",
+            "testsrc2=size=320x180:r=24:d=1,setparams=color_primaries=bt709:color_trc=bt709:colorspace=gbr:range=pc",
+            "-c:v", "libx265", "-x265-params", "log-level=error:pools=2:colorprim=bt709:transfer=bt709:colormatrix=bt470bg:range=limited",
+            "-movflags", "+write_colr", "-pix_fmt", "yuv420p", "-tag:v", "hvc1"])
+        .arg(&input).status().unwrap().success());
+    let source = probe(&input).await;
+    let video = source.main_video().unwrap();
+    assert_eq!(video.color_space.as_deref(), Some("gbr"));
+    assert_eq!(video.color_range.as_deref(), Some("pc"));
+    let spec = |codec| convert(input.clone(), codec, VideoMode::Lossy, Container::Mp4, &r.out_dir());
+    let mut specs = vec![spec(VideoCodec::H264)];
+    for codec in [VideoCodec::H264, VideoCodec::Hevc] {
+        let encoder = format!("{}_videotoolbox", codec.probe_name());
+        if capabilities().await.usable(&encoder) {
+            specs.push(with(spec(codec), |s| {
+                s.video.speed = Speed::Gpu;
+                s.video.encoder = Some(encoder);
+            }));
+        }
+    }
+    let ids = r.engine.enqueue(specs);
+    for j in wait_terminal(&r.engine, &ids, T).await {
+        assert_done(&j);
+        assert!(check_ok(&j, "colorSpace") && check_ok(&j, "colorRange"));
+        let frames = std::process::Command::new(ffmpeg().ffprobe)
+            .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "frame=color_space,color_range:frame_side_data=", "-of", "json"])
+            .arg(j.output.unwrap()).output().unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&frames.stdout).unwrap();
+        let frames = json["frames"].as_array().unwrap();
+        assert_eq!(frames.len(), 24);
+        assert!(frames.iter().all(|f| f["color_space"] == "bt470bg" && f["color_range"] == "tv"), "{:?}", frames[0]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn full_range_sources_keep_their_range_and_verify() {
     // Phone apps often record full ("JPEG") range. FFmpeg names such 8-bit H.264/HEVC
     // streams yuvj420p, so a faithful output must not fail on the name alone.

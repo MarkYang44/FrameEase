@@ -752,13 +752,24 @@ pub fn plan_convert(settings: &JobSettings, media: &MediaInfo, env: &PlanEnv) ->
     let Some(v) = media.main_video() else {
         return Err(PlanError::Blocked(vec![Issue::new(Notice::new("noVideoStream"))]));
     };
+    // Encoders consume decoded frames. Stream copy keeps the container tags.
+    let reencode = vs.mode != VideoMode::Copy;
+    let mut decoded;
+    let v = if reencode && let Some((space, range)) = &v.decoded_color {
+        decoded = v.clone();
+        decoded.color_space = Some(space.clone());
+        decoded.color_range = Some(range.clone());
+        &decoded
+    } else {
+        v
+    };
     if media.video.iter().any(|x| x.attached_pic) {
         warnings.push(Notice::new("coverArtDropped"));
     }
     if v.vfr {
         warnings.push(Notice::new("vfrSource"));
     }
-    if v.interlaced && vs.mode != VideoMode::Copy {
+    if v.interlaced && reencode {
         warnings.push(Notice::new("interlacedSource").with("fieldOrder", v.field_order.clone().unwrap_or_default()));
     }
     let src_duration = media.duration.or(v.duration);
@@ -808,7 +819,6 @@ pub fn plan_convert(settings: &JobSettings, media: &MediaInfo, env: &PlanEnv) ->
         || !matches!(v.color_space.as_deref(), None | Some("bt709" | "smpte170m" | "bt470bg"))) {
         issues.push(Issue::new(Notice::new("rifeUnsupported")).fix("disableRife"));
     }
-    let reencode = vs.mode != VideoMode::Copy;
     let hash_ok = trim_range.is_none();
 
     let audio = plan_audio(&settings.audio, media, container, caps, 1, hash_ok, &mut issues, &mut warnings);
@@ -1232,6 +1242,11 @@ pub fn plan_convert(settings: &JobSettings, media: &MediaInfo, env: &PlanEnv) ->
                 );
                 if let Some(p) = &pix_target {
                     a.extend(["-pix_fmt".into(), p.clone()]);
+                }
+                // VideoToolbox signals the same BT.601 coefficients as SMPTE 170M
+                // in the bitstream. Keep the decoded source's BT.470 BG tag in both layers.
+                if def.name.ends_with("_videotoolbox") && v.color_space.as_deref() == Some("bt470bg") {
+                    a.extend(["-bsf:v".into(), format!("{}_metadata=matrix_coefficients=5", def.codec.probe_name())]);
                 }
                 if container == Container::Mp4 && def.codec == VideoCodec::Hevc {
                     a.extend(strs(&["-tag:v", "hvc1"]));
@@ -2064,6 +2079,20 @@ mod tests {
         assert!(has(&p.rife.as_ref().unwrap().decode, &["-vf", "fps=30:start_time=0"]));
         assert!(has(&args(&p), &["-framerate", "30", "-i", "pipe:0"]));
         assert!(fixes(run(&s, &media("hdr10")).unwrap_err()).contains(&"disableRife".into()));
+    }
+
+    #[test]
+    fn decoded_color_is_used_for_encoding_only() {
+        let mut m = media("h264_aac");
+        m.video[0].color_space = Some("gbr".into());
+        m.video[0].color_range = Some("pc".into());
+        m.video[0].decoded_color = Some(("bt470bg".into(), "tv".into()));
+        for (mode, matrix, range) in [(VideoMode::Lossy, "bt470bg", "tv"), (VideoMode::Copy, "gbr", "pc")] {
+            let mut s = settings(VideoCodec::H264, mode, Container::Mp4);
+            s.video.speed = Speed::Gpu;
+            let color = run(&s, &m).unwrap().expected.video.unwrap().color;
+            assert_eq!((color.space.as_deref(), color.range.as_deref()), (Some(matrix), Some(range)));
+        }
     }
 
     #[test]

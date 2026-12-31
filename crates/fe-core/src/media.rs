@@ -113,6 +113,10 @@ pub struct VideoStream {
     pub rgb: bool,
     pub color_range: Option<String>,
     pub color_space: Option<String>,
+    /// Decoded matrix and range when an MP4 incorrectly labels subsampled YUV as RGB.
+    /// Keep the stream tags intact for remuxing and output verification.
+    #[serde(skip)]
+    pub(crate) decoded_color: Option<(String, String)>,
     pub color_transfer: Option<String>,
     pub color_primaries: Option<String>,
     pub hdr: HdrKind,
@@ -478,6 +482,7 @@ fn parse_video(st: &Value, index: u32) -> VideoStream {
         pix_fmt,
         color_range: str_of(st, "color_range"),
         color_space: str_of(st, "color_space"),
+        decoded_color: None,
         color_transfer,
         color_primaries: str_of(st, "color_primaries"),
         hdr,
@@ -590,6 +595,19 @@ pub fn ff_path(p: &Path) -> String {
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(120);
 
+fn decoded_yuv_color(bytes: &[u8], pix_fmt: &str) -> Option<(String, String)> {
+    let json: Value = serde_json::from_slice(bytes).ok()?;
+    let frames = json["frames"].as_array()?;
+    let first = frames.first()?;
+    let space = str_of(first, "color_space")?;
+    let range = str_of(first, "color_range")?;
+    if space == "gbr" || !matches!(range.as_str(), "tv" | "pc") || frames.len() < 2 {
+        return None;
+    }
+    frames.iter().all(|f| f["pix_fmt"] == pix_fmt && f["color_space"] == space && f["color_range"] == range)
+        .then_some((space, range))
+}
+
 /// Probe a file: container + streams, plus HDR side data and a VFR sample when relevant.
 pub async fn probe(ffprobe: &Path, path: &Path) -> Result<MediaInfo, ProbeError> {
     let meta = std::fs::metadata(path).map_err(|e| match e.kind() {
@@ -608,6 +626,22 @@ pub async fn probe(ffprobe: &Path, path: &Path) -> Result<MediaInfo, ProbeError>
     let mut info = parse_probe_json(path, &String::from_utf8_lossy(&out.stdout))?;
     let Some(vi) = info.video.iter().position(|v| !v.attached_pic) else { return Ok(info) };
     let sel = info.video[vi].index.to_string();
+
+    // A conflicting MP4 nclx box can override the HEVC/H.264 bitstream in
+    // -show_streams. Only sample this contradictory case, never guess by resolution.
+    let v = &info.video[vi];
+    if info.is_mp4_family() && matches!(v.codec.as_str(), "hevc" | "h264")
+        && v.color_space.as_deref() == Some("gbr") && matches!(v.chroma, Some(Chroma::C420 | Chroma::C422))
+        && let Some(fmt) = v.pix_fmt.as_deref().filter(|p| !p.starts_with("yuvj"))
+    {
+        let args = ["-v", "error", "-select_streams", &sel, "-read_intervals", "%+#8",
+            "-show_entries", "frame=pix_fmt,color_space,color_range:frame_side_data=", "-of", "json", "-i", &src];
+        if let Ok(o) = process::run_capture(ffprobe, &args, PROBE_TIMEOUT).await
+            && o.success() && o.stderr.trim().is_empty()
+        {
+            info.video[vi].decoded_color = decoded_yuv_color(&o.stdout, fmt);
+        }
+    }
 
     if info.video[vi].hdr != HdrKind::Sdr && info.video[vi].mastering_display.is_none() {
         let args = ["-v", "error", "-select_streams", &sel, "-read_intervals", "%+#1", "-show_frames", "-show_entries", "frame=side_data_list", "-print_format", "json", "-i", &src];
@@ -730,6 +764,23 @@ mod tests {
         assert_eq!(v.rotation, 0);
         assert_eq!(m.audio.len(), 1);
         assert_eq!((m.audio[0].codec.as_str(), m.audio[0].channels, m.audio[0].sample_rate), ("aac", 2, Some(48000)));
+    }
+
+    #[test]
+    fn decoded_color_requires_consistent_yuv_evidence() {
+        let frame = serde_json::json!({"pix_fmt":"yuv420p", "color_space":"bt709", "color_range":"pc"});
+        let sample = |other: Value| {
+            let json = serde_json::json!({"frames":[frame, other]});
+            decoded_yuv_color(json.to_string().as_bytes(), "yuv420p")
+        };
+        assert_eq!(sample(frame.clone()), Some(("bt709".into(), "pc".into())));
+        for (key, value) in [("color_range", "tv"), ("color_space", "bt470bg"), ("pix_fmt", "gbrp")] {
+            let mut other = frame.clone();
+            other[key] = value.into();
+            assert_eq!(sample(other), None);
+        }
+        assert_eq!(sample(Value::Null), None);
+        assert_eq!(decoded_yuv_color(br#"{"frames":[]}"#, "yuv420p"), None);
     }
 
     #[test]

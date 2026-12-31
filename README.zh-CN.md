@@ -12,7 +12,7 @@
 ![macOS and Windows](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-555)
 [![MIT License](https://img.shields.io/badge/license-MIT-3457D5)](LICENSE)
 
-[下载 v0.2.0](https://github.com/MarkYang44/FrameEase/releases/tag/v0.2.0) · [快速开始](#快速开始) · [开发](#开发) · [文档](#文档)
+[下载 v0.2.1](https://github.com/MarkYang44/FrameEase/releases/tag/v0.2.1) · [快速开始](#快速开始) · [开发](#开发) · [文档](#文档)
 
 ## 概览
 

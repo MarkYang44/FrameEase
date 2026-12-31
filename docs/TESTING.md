@@ -1,5 +1,11 @@
 # 测试记录
 
+## MP4 色彩标记冲突（v0.2.1）
+
+- `hevc_with_conflicting_mp4_color_uses_decoded_tags_when_transcoding` 合成 24 帧 HEVC 视频。先确认 MP4 流标记为 `gbr/pc`，再转码到 H.264。可用时同时测试 VideoToolbox 的 H.264 和 HEVC。检查输出校验报告，并用 ffprobe 逐帧核对 `bt470bg/tv`。
+- 单元测试覆盖采样帧信息不一致、缺失以及流复制保留原标记的情况。原有全范围、HDR 和逐帧无损测试均保留。
+- Apple Silicon 本机通过 217 项核心测试和 1 项桌面命令测试。用 FFmpeg 8.1.2 和 8.1.4 分别跑过上述色彩回归。Windows x64 核心测试通过交叉编译检查。
+
 ## 逐文件推荐、补帧和音频试听（v0.2.0）
 
 - 本机 Apple Silicon 用随包 FFmpeg、ffprobe 和 RIFE 执行 `FRAMEEASE_REQUIRE_RIFE=1 cargo test -p fe-core --locked --no-fail-fast -- --test-threads=2`，152 项单元测试与 62 项集成测试通过。另验证了桌面端下载地址白名单、Windows MSVC 核心测试代码的交叉检查，以及 Clippy。
