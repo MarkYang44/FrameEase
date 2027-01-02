@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { build } from "vite";
 import tauri from "../../src-tauri/tauri.conf.json" with { type: "json" };
+import { appearance } from "./sample";
 
 // Exercise the final chunk graph with the desktop CSP. A dev server will not
 // catch a circular React import in an optimized bundle. Keep all files in RAM.
@@ -30,9 +31,10 @@ test("production bundle boots and the inspector responds", async ({ page }) => {
 });
 
 async function open(page: Page) {
+  const emulate = await appearance(page);
   await page.goto("/?still");
   await page.waitForFunction(() => !!window.__fe?.getState().choice);
-  return page.locator(".ins__group input[type=range]").first();
+  return { input: page.locator(".ins__group input[type=range]").first(), emulate };
 }
 
 test("Mac slider lifts only while held and keeps native keys without WebGL", async ({ page }) => {
@@ -42,7 +44,7 @@ test("Mac slider lifts only while held and keeps native keys without WebGL", asy
       apply: (fn, self, args) => /webgl/.test(args[0]) ? null : Reflect.apply(fn, self, args),
     });
   });
-  const input = await open(page);
+  const { input } = await open(page);
   const amount = () => input.evaluate(e => Number(e.parentElement!.style.getPropertyValue("--lg-lift")));
   await input.hover();
   await page.mouse.down();
@@ -59,7 +61,7 @@ test("Mac slider lifts only while held and keeps native keys without WebGL", asy
 
 test("Windows menu focuses on first open and leaves the compact range accessible", async ({ page }) => {
   await page.setViewportSize({ width: 920, height: 620 });
-  const input = await open(page);
+  const { input } = await open(page);
   await page.evaluate(() => window.__fe.setState(s => ({ app: { ...s.app!, platform: "windows" } })));
   await expect(input).toHaveClass("slider");
   await expect(input).toBeInViewport({ ratio: 1 });
@@ -77,15 +79,15 @@ test("Windows menu focuses on first open and leaves the compact range accessible
 });
 
 test("contrast and motion preferences change at runtime", async ({ page }) => {
-  const slider = await open(page);
-  await page.emulateMedia({ contrast: "more", reducedMotion: "reduce" });
+  const { input: slider, emulate } = await open(page);
+  await emulate({ contrast: true, motion: false });
   await expect(slider).toHaveClass("slider");
   await expect(page.locator(".summary")).toHaveCSS("backdrop-filter", "none");
   await page.locator(".nav__item").nth(1).click();
   const current = page.locator(".nav__item[aria-current]");
   await expect(current).toHaveCount(1);
   expect(await current.locator(".nav__lens").evaluate(e => e.getAnimations().length)).toBe(0);
-  await page.emulateMedia({ forcedColors: "active" });
+  await emulate({ forced: true, motion: false });
   await page.locator(".nav__item").first().click();
   await slider.press("Home");
   await expect(slider).toHaveValue("0");
@@ -95,7 +97,7 @@ test("contrast and motion preferences change at runtime", async ({ page }) => {
 });
 
 test("the local transparency setting survives reload and honours system contrast", async ({ page }) => {
-  const slider = await open(page);
+  const { input: slider, emulate } = await open(page);
   const nav = page.locator(".nav__item");
   const reduced = page.getByRole("checkbox", { name: /减少透明度|Reduce transparency/ });
   await nav.last().click();
@@ -107,11 +109,14 @@ test("the local transparency setting survives reload and honours system contrast
   await page.keyboard.press("Escape");
   await nav.last().click();
   await reduced.uncheck();
-  await page.emulateMedia({ contrast: "more" });
-  await expect(reduced).toBeChecked();
-  await expect(reduced).toBeDisabled();
-  await page.emulateMedia({ contrast: "no-preference" });
-  await expect(reduced).not.toBeChecked();
+  for (const preference of [{ solid: true }, { contrast: true }]) {
+    await emulate(preference);
+    await expect(reduced).toBeChecked();
+    await expect(reduced).toBeDisabled();
+    await emulate();
+    await expect(reduced).toBeEnabled();
+    await expect(reduced).not.toBeChecked();
+  }
   await nav.first().click();
   await expect(page.locator(".lg-slider").first()).toBeVisible();
 });

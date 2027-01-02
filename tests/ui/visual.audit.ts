@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { captureAudioJobs, loadSample, showRecoveryJobs, simulateMissedGoal, stageAlbum, stagePcm, switchDropTarget } from "./sample";
+import { appearance, captureAudioJobs, loadSample, showRecoveryJobs, simulateMissedGoal, stageAlbum, stagePcm, switchDropTarget } from "./sample";
 import tokens from "../../design/tokens.json" with { type: "json" };
 
 type Capture = { file: string; issues: string[] };
@@ -85,6 +85,7 @@ test("render and inspect FrameEase layouts", async ({context}, info) => {
   try {
     await Promise.all(sizes.map(async ([width, height]) => {
       const page = await context.newPage();
+      await appearance(page, true);
       await page.route("https://api.github.com/repos/MarkYang44/FrameEase/releases/latest", r => r.fulfill({
         json: {tag_name: "v9.0.0", assets:[{name:"FrameEase_9.0.0_aarch64.dmg"}]},
         headers: {"access-control-allow-origin":"*"},
@@ -342,6 +343,7 @@ test("render and inspect FrameEase layouts", async ({context}, info) => {
     }));
     if (!baseline) {
       const page = await context.newPage();
+      const emulate = await appearance(page, true);
       page.on("pageerror", error => errors.push(error.message));
       await page.goto("/?still");
       await page.waitForFunction(() => !!window.__fe?.getState().choice);
@@ -373,20 +375,20 @@ test("render and inspect FrameEase layouts", async ({context}, info) => {
         }
       }
       await page.setViewportSize({width: 1280, height: 820});
-      await page.emulateMedia({forcedColors: "active", reducedMotion: "reduce"});
+      await emulate({forced: true});
       await capture(page, "1280-en-dark-windows-contrast", modes[1]);
       await page.locator(".inspector [aria-haspopup=menu]").first().press("Enter");
       await page.locator('.menu[data-state="open"]').waitFor();
       await capture(page, "1280-en-dark-windows-contrast-menu", modes[1]);
       await page.keyboard.press("Escape");
       await page.locator(".menu").waitFor({state:"hidden"});
-      await page.emulateMedia({forcedColors: "none", reducedMotion: "reduce"});
+      await emulate();
       await page.evaluate(() => window.__fe.setState({order:[],jobs:{},status:null}));
       await capture(page, "1280-en-dark-windows-empty", modes[1]);
       await page.evaluate(() => window.__fe.setState(s => ({ app: { ...s.app!, platform: "macos" } })));
-      await page.emulateMedia({contrast: "more", reducedMotion: "reduce"});
+      await emulate({contrast: true});
       await capture(page, "1280-en-dark-contrast", modes[1]);
-      await page.emulateMedia({contrast: "no-preference", reducedMotion: "reduce"});
+      await emulate();
       await page.locator(".nav__item").last().click();
       await page.getByRole("checkbox", {name: "Reduce transparency"}).check();
       await page.locator(".nav__item").first().click();

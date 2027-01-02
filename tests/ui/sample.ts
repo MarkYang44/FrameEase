@@ -1,6 +1,21 @@
 import type { Page } from "@playwright/test";
 import type { MediaInfo } from "../../src/lib/types";
 
+// Chromium inherits Reduce Transparency from macOS. Playwright's emulateMedia
+// doesn't expose it, so set all four preferences together on the test page.
+export async function appearance(page: Page, still = false) {
+  const cdp = await page.context().newCDPSession(page);
+  const apply = ({ solid = false, contrast = false, forced = false, motion = !still } = {}) =>
+    cdp.send("Emulation.setEmulatedMedia", { features: [
+      { name: "prefers-reduced-transparency", value: solid ? "reduce" : "no-preference" },
+      { name: "prefers-contrast", value: contrast ? "more" : "no-preference" },
+      { name: "forced-colors", value: forced ? "active" : "none" },
+      { name: "prefers-reduced-motion", value: motion ? "no-preference" : "reduce" },
+    ] });
+  await apply();
+  return apply;
+}
+
 // Navigation updates the view before React installs its drop handler.
 // Never deliver the fixture to the previous page while effects flush.
 export async function switchDropTarget(page: Page, click: () => Promise<void>) {
