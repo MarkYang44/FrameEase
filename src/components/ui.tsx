@@ -1,8 +1,12 @@
 import { ChevronRight } from "lucide-react";
+import { Button as GlassButton, Checkbox, Glass, Slider as GlassSlider } from "glisse";
+import { useStore } from "../lib/store";
+import { useMaterial } from "./Material";
 import {
   type ButtonHTMLAttributes,
   type CSSProperties,
   type KeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
   useCallback,
@@ -13,6 +17,14 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+
+const still = matchMedia("(prefers-reduced-motion: reduce)");
+
+// Track only the button under the pointer. No animation loop or React render.
+export function reflectPointer({ currentTarget, clientX, pointerType }: ReactPointerEvent<HTMLButtonElement>) {
+  if (pointerType === "touch" || document.documentElement.hasAttribute("data-solid") || still.matches) return;
+  currentTarget.style.setProperty("--light-x", Math.round(clientX - currentTarget.getBoundingClientRect().left) + "px");
+}
 
 /** Keeps an element mounted through its exit transition. Exit is faster than enter. */
 export function usePresence(open: boolean, exitMs = 130) {
@@ -108,10 +120,13 @@ function useFloating(
 type BtnProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: "primary" | "ghost" | "danger" | "default";
   size?: "sm" | "lg";
+  glass?: boolean;
 };
 
-export function Button({ variant = "default", size, className = "", ...rest }: BtnProps) {
+export function Button({ variant = "default", size, className = "", glass, ...rest }: BtnProps) {
   const cls = ["btn", variant !== "default" && `btn--${variant}`, size && `btn--${size}`, className].filter(Boolean).join(" ");
+  // The import illustration has a backdrop to bend. Keep the working toolbar and queue light.
+  if (glass) return <GlassButton type="button" className={cls} onPointerMove={reflectPointer} {...rest} />;
   return <button type="button" className={cls} {...rest} />;
 }
 
@@ -237,6 +252,7 @@ export function Segmented<T extends string | number>({
             aria-checked={o.value === value}
             tabIndex={o.value === value ? 0 : -1}
             disabled={o.disabled}
+            onPointerMove={reflectPointer}
             onClick={() => onChange(o.value)}
             style={{ width: "100%" }}
           >
@@ -264,23 +280,25 @@ export function Field({ label, hint, children, aside }: { label: ReactNode; hint
 export function Check({ checked, onChange, children, disabled }: { checked: boolean; onChange: (v: boolean) => void; children: ReactNode; disabled?: boolean }) {
   return (
     <label className="check">
-      <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+      <Checkbox checked={checked} disabled={disabled} onCheckedChange={onChange} />
       <span>{children}</span>
     </label>
   );
 }
 
 export function Slider({ value, min, max, step = 1, onChange, label }: { value: number; min: number; max: number; step?: number; onChange: (v: number) => void; label: string }) {
-  const fill = ((value - min) / (max - min)) * 100;
+  const mac = useStore(st => st.app?.platform === "macos");
+  const { solid } = useMaterial();
+  const props = { value, min, max, step, "aria-label": label };
+  // WebKit bends the track itself under the lifted thumb. On Windows keep
+  // the native range and its small round handle, including keyboard input.
+  if (mac && !solid) return <GlassSlider {...props} onValueChange={onChange} />;
+  const fill = max > min ? ((value - min) / (max - min)) * 100 : 0;
   return (
     <input
       className="slider"
       type="range"
-      aria-label={label}
-      min={min}
-      max={max}
-      step={step}
-      value={value}
+      {...props}
       style={{ "--fill": `${fill}%` } as CSSProperties}
       onChange={(e) => onChange(Number(e.target.value))}
     />
@@ -316,6 +334,7 @@ export interface MenuItem {
 
 /** Dropdown that grows from its trigger; Esc / Tab / outside click closes; arrow keys move. */
 export function Menu({ trigger, items, align = "left" }: { trigger: (p: { open: boolean; toggle: () => void }) => ReactNode; items: MenuItem[]; align?: "left" | "right" }) {
+  const Surface = useMaterial().solid ? "div" : Glass;
   const [open, setOpen] = useState(false);
   const { mounted, state } = usePresence(open, 120);
   const anchor = useRef<HTMLDivElement>(null);
@@ -333,9 +352,11 @@ export function Menu({ trigger, items, align = "left" }: { trigger: (p: { open: 
     return () => window.removeEventListener("pointerdown", onDown);
   }, [open]);
 
-  useEffect(() => {
-    if (state === "open") menu.current?.querySelector<HTMLButtonElement>(".menu__item:not(:disabled)")?.focus();
-  }, [state]);
+  // A newly mounted menu is hidden until the floating layer has measured it.
+  useLayoutEffect(() => {
+    if (state === "open" && !pos.style.visibility)
+      menu.current?.querySelector<HTMLButtonElement>(".menu__item:not(:disabled)")?.focus({ preventScroll: true });
+  }, [state, pos.style.visibility, Surface]);
 
   // The menu sits in a portal; React still bubbles its key events up to this anchor.
   const onKey = (e: KeyboardEvent) => {
@@ -358,7 +379,7 @@ export function Menu({ trigger, items, align = "left" }: { trigger: (p: { open: 
       {trigger({ open, toggle })}
       {mounted &&
         createPortal(
-          <div ref={menu} className="menu" role="menu" data-state={state} data-side={pos.side} style={pos.style}>
+          <Surface ref={menu} className="menu" role="menu" data-state={state} data-side={pos.side} style={pos.style}>
             {items.map((it, i) =>
               it.separator ? (
                 <div key={i} className="menu__sep" />
@@ -383,7 +404,7 @@ export function Menu({ trigger, items, align = "left" }: { trigger: (p: { open: 
                 </button>
               ),
             )}
-          </div>,
+          </Surface>,
           document.body,
         )}
     </div>
@@ -394,8 +415,10 @@ export function Menu({ trigger, items, align = "left" }: { trigger: (p: { open: 
 export function HoldButton({ children, onConfirm, ms = 1200, disabled, label }: { children: ReactNode; label: string; onConfirm: () => void; ms?: number; disabled?: boolean }) {
   const [holding, setHolding] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
   const start = () => {
     if (disabled) return;
+    clearTimeout(timer.current);
     setHolding(true);
     timer.current = setTimeout(() => {
       setHolding(false);
@@ -414,9 +437,11 @@ export function HoldButton({ children, onConfirm, ms = 1200, disabled, label }: 
       title={label}
       aria-label={label}
       disabled={disabled}
-      onPointerDown={start}
+      onPointerDown={e => { if (e.isPrimary && e.button === 0) start(); }}
       onPointerUp={stop}
       onPointerLeave={stop}
+      onPointerCancel={stop}
+      onBlur={stop}
       onKeyDown={(e) => {
         if ((e.key === "Enter" || e.key === " ") && !e.repeat) {
           e.preventDefault();

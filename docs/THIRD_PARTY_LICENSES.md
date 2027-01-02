@@ -515,9 +515,9 @@ Bundled libraries: libSvtAv1Enc.4.dylib, libavcodec.62.dylib, libavdevice.62.dyl
 | zvariant_derive | 5.15.1 | MIT |
 | zvariant_utils | 4.2.0 | MIT |
 
-## npm 包（打包进界面的生产依赖，共 10 个）
+## npm 包（打包进界面的生产依赖，共 11 个）
 
-按许可统计：MIT（7）、Apache-2.0 OR MIT（1）、MIT OR Apache-2.0（1）、ISC（1）
+按许可统计：MIT（8）、Apache-2.0 OR MIT（1）、MIT OR Apache-2.0（1）、ISC（1）
 
 | 名称 | 版本 | 许可 |
 |---|---|---|
@@ -525,9 +525,36 @@ Bundled libraries: libSvtAv1Enc.4.dylib, libavcodec.62.dylib, libavdevice.62.dyl
 | @tauri-apps/plugin-dialog | 2.7.3 | MIT OR Apache-2.0 |
 | @types/react | 19.3.0 | MIT |
 | csstype | 3.2.3 | MIT |
+| glisse | 1.0.4 | MIT |
 | lucide-react | 1.67.0 | ISC |
 | react | 19.3.1 | MIT |
 | react-dom | 19.3.1 | MIT |
 | scheduler | 0.28.0 | MIT |
 | sonner | 2.0.8 | MIT |
 | zustand | 5.0.16 | MIT |
+
+### [Glisse](https://github.com/0kzh/glisse)
+
+```
+MIT License
+
+Copyright (c) 2026 Kelvin Zhang
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

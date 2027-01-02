@@ -1,7 +1,6 @@
-import { captureAudioJobs, loadSample, showRecoveryJobs, simulateMissedGoal, stageAlbum, stagePcm, switchDropTarget } from "./sample";
+import { captureAudioJobs, loadSample, sampleMedia, showRecoveryJobs, simulateMissedGoal, stageAlbum, stagePcm, switchDropTarget } from "./sample";
 import { expect, test, type Page } from "@playwright/test";
 import type { useStore } from "../../src/lib/store";
-import type { MediaInfo } from "../../src/lib/types";
 
 declare global {
   interface Window { __fe: typeof useStore; }
@@ -37,7 +36,8 @@ test("settings stays at the window bottom across views, sizes, and notifications
     }
   }
   await page.evaluate(async () => {
-    const { toast } = await import("/node_modules/.vite/deps/sonner.js");
+    const path = "/node_modules/.vite/deps/sonner.js";
+    const { toast } = await import(path) as typeof import("sonner");
     toast("Layout regression check");
   });
   await expect(page.locator(".nav")).toHaveCSS("height", "1000px");
@@ -129,15 +129,15 @@ test("media details, trimming, and track tools use English after a file is loade
 
 test("MP4 with float PCM offers a one-time AAC conversion in both languages", async ({ page }) => {
   await open(page);
-  await page.evaluate(() => {
+  await page.evaluate(media => {
     const path = "float.mp4";
     window.__fe.setState({ staged: [{
       path, loading: false, error: null,
-      info: { video: [], audio: [{ codec: "pcm_f32le" }], subtitles: [], duration: 235, size: 538000000 } as MediaInfo,
+      info: { ...media, path, video: [], audio: [{ ...media.audio[0], codec: "pcm_f32le" }], subtitles: [], duration: 235, size: 538000000 },
       preview: { path, ok: false, warnings: [], summary: null, plannedOutput: null, error: null,
         issues: [{ code: "audioIncompatible", params: { codec: "pcm_f32le", track: "1", container: "mp4" }, fixes: [{ id: "audioTranscode" }] }] },
     }] });
-  });
+  }, sampleMedia());
   await expect(page.locator(".start-bar button")).toContainText("转为 AAC");
   await expect(page.locator(".summary")).toContainText("其余转为 AAC");
   await language(page, "en");

@@ -7,7 +7,8 @@ import { useStore } from "../lib/store";
 import { Updates } from "./Updates";
 import { HistoryButton } from "./History";
 import type { EncoderCaps } from "../lib/types";
-import { Button, Dialog, Segmented, Spinner } from "../components/ui";
+import { Button, Check, Dialog, Segmented, Spinner } from "../components/ui";
+import { useMaterial } from "../components/Material";
 
 const codecOf = (name: string) =>
   name === "ffv1" ? "ffv1" : name.includes("264") ? "h264" : name.includes("265") || name.startsWith("hevc") ? "hevc" : name.includes("av1") ? "av1" : "other";
@@ -32,6 +33,7 @@ const ENC_LABEL: Record<string, string> = {
 };
 
 export function SettingsView() {
+  const { solid, forced, setReduced } = useMaterial();
   const caps = useStore((st) => st.caps);
   const config = useStore((st) => st.config);
   const app = useStore((st) => st.app);
@@ -220,6 +222,9 @@ export function SettingsView() {
                 />
               </div>
             </div>
+            <Check checked={solid} disabled={forced} onChange={setReduced}>
+              {t("set.reduceTransparency")}{forced && " · " + t("theme.system")}
+            </Check>
             <div className="row row--wrap">
               <span className="small muted form-caption">
                 {t("set.language")}

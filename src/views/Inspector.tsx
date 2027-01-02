@@ -280,7 +280,7 @@ function QualityGroup() {
             {q && choice?.label && (
               <Tooltip text={t("q.nativeHint", { encoder: choice.label })}>
                 <span className="ins__value" tabIndex={0}>
-                  {choice.label} {q.kind} {Number.isInteger(q.value) ? q.value : q.value.toFixed(1)} <Info size={12} style={{ verticalAlign: -1 }} className="muted" />
+                  {choice.label} <span>{q.kind} {Number.isInteger(q.value) ? q.value : q.value.toFixed(1)} <Info size={12} style={{ verticalAlign: -1 }} className="muted" /></span>
                 </span>
               </Tooltip>
             )}

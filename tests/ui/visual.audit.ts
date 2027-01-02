@@ -345,10 +345,56 @@ test("render and inspect FrameEase layouts", async ({context}, info) => {
       page.on("pageerror", error => errors.push(error.message));
       await page.goto("/?still");
       await page.waitForFunction(() => !!window.__fe?.getState().choice);
+      expect(await page.evaluate(() => matchMedia("(prefers-reduced-motion: reduce)").matches)).toBe(true);
       for (const width of [tablet-1,tablet,desktop-1,wide-1,wide]) {
         await page.setViewportSize({width,height:620});
         await capture(page, width+"-boundary");
       }
+      // Exercise Windows presentation with the same jobs, without a backend.
+      await page.evaluate(() => window.__fe.setState(s => ({ app: { ...s.app!, platform: "windows" } })));
+      for (const [width, height] of sizes.slice(0, 2)) {
+        await page.setViewportSize({width, height});
+        for (const mode of modes) {
+          await page.evaluate(([locale, theme]) => window.__fe.getState().setConfig(c => {
+            c.locale = locale; c.theme = theme;
+          }), mode);
+          const snap = (state: string) => capture(page, [width, ...mode, "windows", state].join("-"), mode);
+          await snap("queue");
+          await page.locator(".inspector [aria-haspopup=menu]").first().click();
+          await page.locator('.menu[data-state="open"]').waitFor();
+          await snap("presets");
+          await page.keyboard.press("Escape");
+          await page.locator(".menu").waitFor({state:"hidden"});
+          await page.evaluate(() => window.__fe.setState({closeRequest: 2}));
+          await page.locator(".dialog").waitFor();
+          await snap("confirm");
+          await page.keyboard.press("Escape");
+          await page.locator(".dialog").waitFor({state:"hidden"});
+        }
+      }
+      await page.setViewportSize({width: 1280, height: 820});
+      await page.emulateMedia({forcedColors: "active", reducedMotion: "reduce"});
+      await capture(page, "1280-en-dark-windows-contrast", modes[1]);
+      await page.locator(".inspector [aria-haspopup=menu]").first().press("Enter");
+      await page.locator('.menu[data-state="open"]').waitFor();
+      await capture(page, "1280-en-dark-windows-contrast-menu", modes[1]);
+      await page.keyboard.press("Escape");
+      await page.locator(".menu").waitFor({state:"hidden"});
+      await page.emulateMedia({forcedColors: "none", reducedMotion: "reduce"});
+      await page.evaluate(() => window.__fe.setState({order:[],jobs:{},status:null}));
+      await capture(page, "1280-en-dark-windows-empty", modes[1]);
+      await page.evaluate(() => window.__fe.setState(s => ({ app: { ...s.app!, platform: "macos" } })));
+      await page.emulateMedia({contrast: "more", reducedMotion: "reduce"});
+      await capture(page, "1280-en-dark-contrast", modes[1]);
+      await page.emulateMedia({contrast: "no-preference", reducedMotion: "reduce"});
+      await page.locator(".nav__item").last().click();
+      await page.getByRole("checkbox", {name: "Reduce transparency"}).check();
+      await page.locator(".nav__item").first().click();
+      await page.locator(".drop").waitFor();
+      await capture(page, "1280-en-dark-solid", modes[1]);
+      await page.setViewportSize({width: 390, height: 844});
+      await capture(page, "390-en-dark-solid", modes[1]);
+      await page.close();
     }
   } finally {
     report(dir, captures.sort((a,b) => a.file.localeCompare(b.file)));

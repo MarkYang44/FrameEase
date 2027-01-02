@@ -1,7 +1,7 @@
 import { isAudioJob } from "./lib/batch";
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { toast, Toaster } from "sonner";
-import { modalOpen } from "./components/ui";
+import { modalOpen, reflectPointer } from "./components/ui";
 import appIcon from "../src-tauri/icons/64x64.png";
 import { Music, Film, Info, Layers, Scissors, Settings2, Wand2 } from "lucide-react";
 import { inTauri, onFileDrop, pickPaths, viaBridge, VIDEO_EXTENSIONS } from "./lib/api";
@@ -23,11 +23,31 @@ const NAV: { view: View; icon: typeof Film; key: string }[] = [
 ];
 
 function Nav() {
+  const rail = useRef<HTMLElement>(null);
+  const previous = useRef<HTMLButtonElement | null>(null);
   const view = useStore((st) => st.view);
   const audio = useStore(useShallow(st => queueCounts(selectOrdered(st).filter(isAudioJob))));
   const video = useStore(useShallow(st => queueCounts(selectOrdered(st).filter(j => !isAudioJob(j)))));
   const setView = useStore((st) => st.setView);
   const version = useStore((st) => st.app?.version);
+  // Move only the selection lens. The labels, targets and keyboard focus stay put.
+  useLayoutEffect(() => {
+    const next = rail.current?.querySelector<HTMLButtonElement>('[aria-current="page"]');
+    const from = previous.current;
+    previous.current = next ?? null;
+    if (!next || !from || from === next || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const x = from.offsetLeft - next.offsetLeft, y = from.offsetTop - next.offsetTop;
+    const windows = document.documentElement.dataset.platform === "windows";
+    const slide = !windows && Math.abs(y) <= next.offsetHeight * 4 && Math.abs(x) <= next.offsetWidth * 3;
+    const tokens = getComputedStyle(next);
+    next.querySelector(".nav__lens")?.animate([
+      { transform: slide ? `translate(${x}px,${y}px)` : "scale(.96)", opacity: slide ? 1 : 0 },
+      { transform: "none", opacity: 1 },
+    ], {
+      duration: parseFloat(tokens.getPropertyValue(slide ? "--d-spring" : "--d-fast")),
+      easing: tokens.getPropertyValue(slide ? "--spring" : "--ease-out").trim(),
+    });
+  }, [view]);
   const item = (v: View, Icon: typeof Film, label: string) => {
     const counts = v === "convert" ? video : v === "audio" ? audio : null;
     const issues = counts ? counts.failed + counts.needsInput : 0;
@@ -35,16 +55,17 @@ function Nav() {
     const description = counts && (["running", "needsInput", "failed"] as const)
       .filter(k => counts[k]).map(k => t(`queue.${k}`, { n: counts[k] })).join(t("common.listSeparator"));
     return (
-      <button key={v} type="button" className="nav__item" aria-label={label} aria-description={description || undefined}
+      <button key={v} type="button" className="nav__item" aria-label={label} aria-description={description || undefined} onPointerMove={reflectPointer}
         aria-current={view === v ? "page" : undefined} onClick={() => setView(v)} title={description ? label + " · " + description : label}>
-        <Icon size={19} strokeWidth={1.7} />
+        {view === v && <span className="nav__lens" aria-hidden />}
+        <Icon size={19} strokeWidth={1.8} />
         <span className="nav__label">{label}</span>
         {badge ? <span aria-hidden className="nav__badge" data-issues={!!issues}>{badge > 99 ? "99+" : badge}</span> : null}
       </button>
     );
   };
   return (
-    <nav className="nav" aria-label={t("nav.label")}>
+    <nav className="nav" ref={rail} aria-label={t("nav.label")}>
       <div className="nav__brand" aria-hidden>
         <img src={appIcon} alt="" />
         <span>FrameEase</span>
@@ -68,6 +89,11 @@ export default function App() {
   const view = useStore((st) => st.view);
   const dropActive = useStore((st) => st.dropActive);
   const theme = useStore((st) => st.config?.theme ?? "system");
+  const platform = useStore((st) => st.app?.platform);
+  // Menus and dialogs live in document.body, outside the app grid.
+  useLayoutEffect(() => {
+    if (platform) document.documentElement.dataset.platform = platform;
+  }, [platform]);
 
   useEffect(() => {
     useStore.getState().boot().catch(() => {});

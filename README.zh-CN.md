@@ -12,13 +12,13 @@
 ![macOS and Windows](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-555)
 [![MIT License](https://img.shields.io/badge/license-MIT-3457D5)](LICENSE)
 
-[下载 v0.2.1](https://github.com/MarkYang44/FrameEase/releases/tag/v0.2.1) · [快速开始](#快速开始) · [开发](#开发) · [文档](#文档)
+[下载 v0.2.2](https://github.com/MarkYang44/FrameEase/releases/tag/v0.2.2) · [快速开始](#快速开始) · [开发](#开发) · [文档](#文档)
 
 ## 概览
 
 FrameEase 将 H.264、HEVC、AV1 和 FFV1 处理流程与持久化批量队列结合。用户明确选择有损压缩、经过校验的无损重编码或流复制；不支持的组合会显示原因和可用的修正选项。
 
-支持完整英文与简体中文界面、深浅色主题、键盘操作及减少动态效果。视频处理在本机完成。
+界面分别适配 macOS 和 Windows，支持英文与简体中文、深浅色主题、键盘操作及减少动态效果。在**设置 → 外观 → 减少透明度**中可切换到实色面板和菜单。视频处理在本机完成。
 
 ## 界面预览
 

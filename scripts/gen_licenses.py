@@ -44,6 +44,8 @@ def npm() -> list[tuple[str, str, str]]:
             ver = info.get("version")
             if ver is None or info.get("missing"):
                 continue  # optional peer dependency that is not installed (not shipped)
+            # npm can list a peer (e.g. React DOM) before its expanded subtree.
+            walk(info.get("dependencies"))
             if (name, ver) in found:
                 continue
             lic = "?"
@@ -53,7 +55,6 @@ def npm() -> list[tuple[str, str, str]]:
                     data = json.load(f)
                 lic = data.get("license") or (data.get("licenses") or [{}])[0].get("type", "?")
             found[(name, ver)] = lic
-            walk(info.get("dependencies"))
 
     walk(tree.get("dependencies"))
     return sorted((n, v, l) for (n, v), l in found.items())
@@ -70,6 +71,8 @@ def table(rows: list[tuple[str, str, str]]) -> str:
 
 def main() -> None:
     r, n = rust(), npm()
+    with open(os.path.join(ROOT, "node_modules", "glisse", "LICENSE"), encoding="utf-8") as f:
+        glisse_license = f.read().strip()
     notice_path = os.path.join(ROOT, "src-tauri", "resources", "ffmpeg", "LICENSE-NOTICE.txt")
     ffmpeg_notice = open(notice_path, encoding="utf-8").read() if os.path.exists(notice_path) else "（尚未打包 FFmpeg：运行 `npm run ffmpeg:bundle` 后重新生成本文件）"
     doc = f"""# 第三方组件与许可
@@ -95,7 +98,13 @@ Windows 安装包附带的是 BtbN/FFmpeg-Builds 的 GPL 共享库构建：`ffmp
 {table(r)}
 ## npm 包（打包进界面的生产依赖，共 {len(n)} 个）
 
-{table(n)}"""
+{table(n)}
+### [Glisse](https://github.com/0kzh/glisse)
+
+```
+{glisse_license}
+```
+"""
     os.makedirs(os.path.join(ROOT, "docs"), exist_ok=True)
     with open(os.path.join(ROOT, "docs", "THIRD_PARTY_LICENSES.md"), "w", encoding="utf-8") as f:
         f.write(doc)

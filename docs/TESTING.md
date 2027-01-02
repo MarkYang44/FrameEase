@@ -1,5 +1,11 @@
 # 测试记录
 
+## 跨平台界面（v0.2.2）
+
+- 在 Apple Silicon Mac 的 Edge 上运行 `npm run design:verify`。37 项单元测试和 36 项浏览器交互测试通过，495 张合成数据截图无布局告警。另抽查桌面、平板和手机宽度的实际截图。
+- 检查生产构建在桌面 CSP 下的启动、滑块键盘操作、无 WebGL 时的回退、菜单焦点与 Esc 返回，以及减少透明度和高对比度模式。浏览器中切换平台样式只验证界面，不能代替 Windows 安装测试。
+- 用合成媒体执行 `FRAMEEASE_REQUIRE_RIFE=1 cargo test --locked -p fe-core --no-fail-fast -- --test-threads=2`，217 项测试通过，包括 VideoToolbox 实际编码与 RIFE 补帧。
+
 ## MP4 色彩标记冲突（v0.2.1）
 
 - `hevc_with_conflicting_mp4_color_uses_decoded_tags_when_transcoding` 合成 24 帧 HEVC 视频。先确认 MP4 流标记为 `gbr/pc`，再转码到 H.264。可用时同时测试 VideoToolbox 的 H.264 和 HEVC。检查输出校验报告，并用 ffprobe 逐帧核对 `bt470bg/tv`。

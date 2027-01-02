@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
+import { MaterialProvider } from "./components/Material";
 import { useStore } from "./lib/store";
 import "./styles.css";
 import "./tokens.css";
@@ -10,6 +11,6 @@ if (import.meta.env.DEV) (window as unknown as { __fe: typeof useStore }).__fe =
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <App />
+    <MaterialProvider><App /></MaterialProvider>
   </StrictMode>,
 );

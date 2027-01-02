@@ -16,8 +16,8 @@ export async function switchDropTarget(page: Page, click: () => Promise<void>) {
   }
 }
 
-export async function loadSample(page: Page) {
-  const media: MediaInfo = {
+export function sampleMedia(): MediaInfo {
+  return {
     path: "/samples/input.mp4", size: 123456, formatName: "mov,mp4", formatLongName: "MP4",
     duration: 30, startTime: 0, bitRate: 1000000, attachments: 0, dataStreams: 0, chapters: 1, tags: {},
     video: [{
@@ -34,6 +34,10 @@ export async function loadSample(page: Page) {
       duration: 30, language: "eng", title: "Studio voice", default: true }],
     subtitles: [{ index: 2, codec: "mov_text", language: "eng", title: "Captions", default: true, forced: false, bitmap: false }],
   };
+}
+
+export async function loadSample(page: Page) {
+  const media = sampleMedia();
   await page.evaluate(async (media) => {
     const url = performance.getEntriesByType("resource").map((r) => r.name).find((url) => new URL(url).pathname === "/src/lib/api.ts");
     const { api } = await import(url!);

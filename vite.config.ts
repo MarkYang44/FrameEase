@@ -9,6 +9,12 @@ export default defineConfig(() => ({
   clearScreen: false,
   build: {
     target: "es2022",
+    rolldownOptions: {
+      output: {
+        // Keep React with the controls so they never import the app entry during startup.
+        codeSplitting: { groups: [{ name: "ui", test: /node_modules[\\/](glisse|react|react-dom)[\\/]/ }] },
+      },
+    },
     cssMinify: true,
     reportCompressedSize: false,
   },

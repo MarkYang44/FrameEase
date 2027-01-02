@@ -12,17 +12,17 @@ Compress a batch, compare a short trial, trim a clip, or reorganize tracks. Fram
 ![macOS and Windows](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-555)
 [![MIT License](https://img.shields.io/badge/license-MIT-3457D5)](LICENSE)
 
-[Download v0.2.1](https://github.com/MarkYang44/FrameEase/releases/tag/v0.2.1) · [Quick start](#quick-start) · [Development](#development) · [Documentation](#documentation)
+[Download v0.2.2](https://github.com/MarkYang44/FrameEase/releases/tag/v0.2.2) · [Quick start](#quick-start) · [Development](#development) · [Documentation](#documentation)
 
 ## Overview
 
 FrameEase combines H.264, HEVC, AV1, and FFV1 workflows with a persistent batch queue. Choose lossy compression, verified lossless re-encoding, or stream copy. FrameEase suggests fixes for incompatible settings.
 
-English and Simplified Chinese interfaces, light and dark themes, keyboard controls, and reduced-motion support are included. Video processing runs on your computer.
+The interface adapts to macOS and Windows, with English and Simplified Chinese, light and dark themes, keyboard controls, and reduced motion. For solid panels and menus, turn on **Settings → Appearance → Reduce transparency**. Video processing runs on your computer.
 
 ## Screenshots
 
-Browser previews with synthetic queue data, captured from the current interface. These show layout and language support; they are not encoding benchmarks or native-window captures.
+Browser previews use synthetic queue data to show the interface and language options.
 
 <table>
   <tr>

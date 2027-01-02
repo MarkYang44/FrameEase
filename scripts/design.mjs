@@ -50,12 +50,13 @@ function luminance(hex) {
 }
 for (const theme of [light, dark]) {
   const pairs = [["selected-text", "control-active"], ["text-2", "control-fill"], ["text", "selection"], ["accent-text", "accent"], ["accent-text", "accent-hover"], ["on-run", "run"]];
+  pairs.push(["primary-ink", "action"], ["selected-text", "selection"], ["text-2", "tint"], ["text-3", "sidebar"]);
   for (const role of ["text", "text-2", "text-3", "accent", "ok", "run", "ask", "bad"]) {
     for (const bg of ["bg", "panel", "surface", "sunken"]) pairs.push([role, bg]);
     if (theme[role + "-soft"]) pairs.push([role, role + "-soft"]);
   }
   for (const [fg, bg] of pairs) {
-    const [a, b] = [luminance(theme[fg]), luminance(theme[bg])];
+    const [a, b] = [luminance(theme[fg] ?? values[fg]), luminance(theme[bg])];
     const ratio = (Math.max(a,b) + 0.05) / (Math.min(a,b) + 0.05);
     assert(ratio >= 4.5, `${fg} on ${bg} has contrast ${ratio.toFixed(2)}`);
   }
