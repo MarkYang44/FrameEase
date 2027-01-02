@@ -192,7 +192,8 @@ export const useStore = create<Store>((set, get) => {
 
   const upsert = (job: Job) =>
     set((st) => {
-      const exists = job.id in st.jobs;
+      // Recovery can deliver the queue order before the first job event.
+      const exists = job.id in st.jobs || st.order.includes(job.id);
       return { jobs: { ...st.jobs, [job.id]: job }, order: exists ? st.order : [...st.order, job.id] };
     });
 

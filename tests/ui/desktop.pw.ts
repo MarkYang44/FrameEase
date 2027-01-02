@@ -43,6 +43,21 @@ test("settings stays at the window bottom across views, sizes, and notifications
   await expect(page.locator(".nav")).toHaveCSS("height", "1000px");
 });
 
+test("a queue position received before job details renders only once", async ({ page }) => {
+  await open(page);
+  const order = await page.evaluate(() => {
+    // Simulate a cold start. The preview's next progress event supplies the missing job.
+    const { jobs, order } = window.__fe.getState();
+    const pending = { ...jobs };
+    delete pending[order[1]];
+    window.__fe.setState({ jobs: pending });
+    return order;
+  });
+  await page.waitForFunction(id => !!window.__fe.getState().jobs[id], order[1]);
+  expect(await page.evaluate(() => window.__fe.getState().order)).toEqual(order);
+  await expect(page.locator(".item[data-state]")).toHaveCount(order.length);
+});
+
 test("the inspector wraps long values and cannot pan horizontally", async ({ page }) => {
   await open(page);
   await page.setViewportSize({ width: 920, height: 620 });
