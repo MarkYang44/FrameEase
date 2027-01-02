@@ -50,7 +50,7 @@ function luminance(hex) {
 }
 for (const theme of [light, dark]) {
   const pairs = [["selected-text", "control-active"], ["text-2", "control-fill"], ["text", "selection"], ["accent-text", "accent"], ["accent-text", "accent-hover"], ["on-run", "run"]];
-  pairs.push(["primary-ink", "action"], ["selected-text", "selection"], ["text-2", "tint"], ["text-3", "sidebar"]);
+  pairs.push(["slider-fill", "action"], ["selected-text", "selection"], ["text-2", "sidebar"], ["text-3", "sidebar"]);
   for (const role of ["text", "text-2", "text-3", "accent", "ok", "run", "ask", "bad"]) {
     for (const bg of ["bg", "panel", "surface", "sunken"]) pairs.push([role, bg]);
     if (theme[role + "-soft"]) pairs.push([role, role + "-soft"]);

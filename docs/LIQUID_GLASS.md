@@ -16,9 +16,9 @@ FrameEase 是一款本地批处理工具。队列需要同时呈现文件名、�
 
 [Tauri 使用平台 WebView](https://v2.tauri.app/reference/webview-versions/)。平台来自启动信息的 `app.platform`，由 `App.tsx` 写到文档根元素，挂载到 body 的菜单和弹窗也能继承。两端共享页面、数据、原生文件选择和标题栏。以下效果绘制在 WebView 内，不需要开启透明窗口或安装额外运行时。
 
-- **macOS** 用浮动侧栏、胶囊选择面和弹性位置过渡。WKWebView 通过背景模糊、局部高光与饱和度区分前景。按住滑块时，Glisse 直接在滑块下重绘并折射轨道。松开后移除可见绘制层。菜单保留高不透明度，避免底下的文字干扰阅读。
-- **Windows** 参考 [Mica](https://learn.microsoft.com/en-us/windows/apps/design/style/mica) 的稳定基底和 [Acrylic](https://learn.microsoft.com/en-us/windows/apps/design/style/acrylic) 的临时表面。常驻面板使用小圆角、侧边选中条、短过渡和原生范围输入。支持时，Chromium 在临时菜单和空状态导入按钮上应用 SVG 位移滤镜。详情见 [Glisse 的折射实现](https://github.com/0kzh/glisse/blob/main/src/internal/refraction.ts)。
-- **两端共用**。移动指针只更新当前控件的局部高光。触摸导入按钮时改变模糊与弹性形变，取消后复位。分段选择保留逐项禁用、说明和方向键。弹窗保留原生 dialog 焦点管理。工作中的工具栏与每条队列记录不创建独立折射层，不持续抓取整窗画面。
+- **macOS** 使用贴边侧栏，选中行以小圆角和弹性过渡反馈切换。WKWebView 通过局部高光和背景模糊区分前景控件。按住滑块时，Glisse 直接在滑块下重绘并折射轨道。松开后移除可见绘制层。菜单保留高不透明度，避免底下的文字干扰阅读。
+- **Windows** 参考 [Mica](https://learn.microsoft.com/en-us/windows/apps/design/style/mica) 的稳定基底和 [Acrylic](https://learn.microsoft.com/en-us/windows/apps/design/style/acrylic) 的临时表面。使用小圆角控件、侧边选中条、短过渡和原生范围输入。支持时，Chromium 在临时菜单和空状态导入按钮上应用 SVG 位移滤镜。详情见 [Glisse 的折射实现](https://github.com/0kzh/glisse/blob/main/src/internal/refraction.ts)。
+- **两端共用**中性纯色背景、扁平胶片与音符图标，任务行以细线分隔。移动指针只更新当前控件的局部高光。触摸导入按钮时改变模糊与弹性形变，取消后复位。分段选择保留逐项禁用、说明和方向键。弹窗保留原生 dialog 焦点管理。工作中的工具栏与每条队列记录不创建独立折射层，不持续抓取整窗画面。
 
 ## 降级与复验
 

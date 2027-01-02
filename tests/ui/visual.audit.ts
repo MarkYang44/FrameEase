@@ -9,7 +9,7 @@ const sizes = [
   [1280, 820], [desktop, 620], [768, 1024], [390, 844], [320, 568],
 ];
 const modes = [["zh-CN", "light"], ["en", "dark"]] as const;
-type Mode = typeof modes[number];
+type Mode = readonly [typeof modes[number][0], typeof modes[number][1]];
 
 async function closeNotification(page: Page) {
   const toast = page.locator('[data-sonner-toast][data-visible="true"]').first();
@@ -338,6 +338,19 @@ test("render and inspect FrameEase layouts", async ({context}, info) => {
         await nav.first().click();
         await expect(page.locator(".drop")).toBeVisible();
         await snap("empty");
+        if (!baseline && locale === "zh-CN") {
+          await page.evaluate(() => {
+            const state = window.__fe.getState();
+            state.setConfig(c => { c.theme = "dark"; });
+            state.updateSettings(s => {
+              s.video.mode = "copy";
+              s.output.container = "mkv";
+              s.subtitles.mode = "none";
+              s.audio.onIncompatible = "transcode";
+            });
+          });
+          await capture(page, width + "-zh-CN-dark-stream-copy", [locale, "dark"]);
+        }
       }
       await page.close();
     }));

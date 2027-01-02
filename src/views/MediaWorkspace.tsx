@@ -1,11 +1,10 @@
 import { isAudioJob } from "../lib/batch";
 import { useState, type ReactNode } from "react";
-import { FilePlus2, FolderPlus, FileMusic } from "lucide-react";
+import { FileMusic, FilePlus2, Film, FolderPlus, Music } from "lucide-react";
 import { pickPaths } from "../lib/api";
 import { t } from "../lib/i18n";
 import { useStore } from "../lib/store";
 import { Button, Check } from "../components/ui";
-import { MediaArtwork } from "../components/MediaArtwork";
 import { useMaterial } from "../components/Material";
 import { QueueSection } from "./Queue";
 import { HistoryButton } from "./History";
@@ -31,14 +30,15 @@ export function MediaWorkspace({ kind, count, busy, pickFiles, addPaths, toolbar
   const [showOutput, setShowOutput] = useState(false);
   const empty = !count && !hasJobs;
   const { solid } = useMaterial();
-  const Icon = audio ? FileMusic : FilePlus2;
+  const DropIcon = audio ? Music : Film;
+  const AddIcon = audio ? FileMusic : FilePlus2;
   const controls = (
     <>
       <Button glass={empty && !solid} variant={count ? "default" : "primary"} disabled={busy} onClick={async () => addPaths(await pickFiles())}>
-        <Icon size={16} /> {t(audio ? "ac.add" : "add.files")}
+        {!empty && <AddIcon size={16} />} {t(audio ? "ac.add" : "add.files")}
       </Button>
       <Button glass={empty && !solid} disabled={busy} onClick={async () => addPaths(await pickPaths({ directory: true, multiple: true }))}>
-        <FolderPlus size={16} /> {t("add.folder")}
+        {!empty && <FolderPlus size={16} />} {t("add.folder")}
       </Button>
     </>
   );
@@ -63,7 +63,7 @@ export function MediaWorkspace({ kind, count, busy, pickFiles, addPaths, toolbar
         {empty ? (
           <div className="drop">
             <div>
-              <MediaArtwork audio={audio} />
+              <DropIcon className="drop__icon" strokeWidth={1.4} aria-hidden="true" />
               <div className="drop__title">{t(audio ? "ac.drop" : "add.dropTitle")}</div>
               <p className="drop__hint">{t(busy ? "ac.busy" : audio ? "ac.dropHint" : "add.dropHint")}</p>
               <div className="row row--wrap" style={{ justifyContent: "center" }}>{controls}</div>

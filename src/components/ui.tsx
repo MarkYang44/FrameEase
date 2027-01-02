@@ -125,7 +125,7 @@ type BtnProps = ButtonHTMLAttributes<HTMLButtonElement> & {
 
 export function Button({ variant = "default", size, className = "", glass, ...rest }: BtnProps) {
   const cls = ["btn", variant !== "default" && `btn--${variant}`, size && `btn--${size}`, className].filter(Boolean).join(" ");
-  // The import illustration has a backdrop to bend. Keep the working toolbar and queue light.
+  // Only the empty workspace opts into glass buttons. Keep the toolbar and queue light.
   if (glass) return <GlassButton type="button" className={cls} onPointerMove={reflectPointer} {...rest} />;
   return <button type="button" className={cls} {...rest} />;
 }

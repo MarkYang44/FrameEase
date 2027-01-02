@@ -37,6 +37,30 @@ async function open(page: Page) {
   return { input: page.locator(".ins__group input[type=range]").first(), emulate };
 }
 
+test("dark import areas keep the neutral canvas and flat media icons", async ({ page }) => {
+  const { emulate } = await open(page);
+  await page.evaluate(() => {
+    window.__fe.getState().setConfig(c => { c.theme = "dark"; });
+    window.__fe.setState({ order: [], jobs: {}, status: null });
+  });
+  await expect(page.locator("body")).toHaveCSS("background-color", "rgb(28, 28, 30)");
+  for (const [index, icon] of ["film", "music"].entries()) {
+    await page.locator(".nav__item").nth(index).click();
+    const glyph = page.locator(`.drop .lucide-${icon}`);
+    await expect(glyph).toBeVisible();
+    await expect(glyph).toHaveCSS("width", "34px");
+    await expect(glyph).toHaveCSS("fill", "none");
+    await expect(glyph).toHaveCSS("filter", "none");
+    for (const solid of [true, false]) {
+      await emulate({ solid });
+      await expect(page.locator("html[data-solid]")).toHaveCount(solid ? 1 : 0);
+      await expect(page.locator(".app")).toHaveCSS("background-image", "none");
+      await expect(page.locator(".drop")).toHaveCSS("background-image", "none");
+      await expect(page.locator(".drop")).toHaveCSS("background-color", "rgb(28, 28, 30)");
+    }
+  }
+});
+
 test("Mac slider lifts only while held and keeps native keys without WebGL", async ({ page }) => {
   await page.addInitScript(() => {
     const proto = HTMLCanvasElement.prototype;
@@ -151,9 +175,12 @@ test.describe("compact touch layout", () => {
     await page.locator(".nav__item").nth(1).tap();
     await page.locator(".pane-switch button").last().tap();
     const pane = page.locator(".audio-output");
+    const navTop = (await page.locator(".nav").boundingBox())!.y;
+    const viewport = (await pane.boundingBox())!;
+    expect(viewport.y + viewport.height).toBeLessThanOrEqual(navTop);
     await pane.evaluate(el => { el.scrollTop = el.scrollHeight; });
     const summary = (await pane.locator(".summary").boundingBox())!;
-    expect(summary.y + summary.height).toBeLessThanOrEqual((await page.locator(".nav").boundingBox())!.y);
+    expect(summary.y + summary.height).toBeLessThanOrEqual(navTop);
     const last = pane.getByRole("checkbox").last();
     const was = await last.isChecked();
     await last.tap();
