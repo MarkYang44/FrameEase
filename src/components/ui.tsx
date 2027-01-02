@@ -292,7 +292,17 @@ export function Slider({ value, min, max, step = 1, onChange, label }: { value: 
   const props = { value, min, max, step, "aria-label": label };
   // WebKit bends the track itself under the lifted thumb. On Windows keep
   // the native range and its small round handle, including keyboard input.
-  if (mac && !solid) return <GlassSlider {...props} onValueChange={onChange} />;
+  if (mac && !solid) return (
+    <GlassSlider {...props} onValueChange={onChange} onPointerDownCapture={({ currentTarget: input, button, pointerType }) => {
+      // WebKit blurs a keyboard-focused range after pointerdown, cancelling
+      // Glisse's lift. Finish the blur before the drag without blocking it.
+      if (button !== 0 || pointerType !== "mouse" || document.activeElement !== input) return;
+      input.blur();
+      requestAnimationFrame(() => {
+        if (document.activeElement === document.body) input.focus({ preventScroll: true });
+      });
+    }} />
+  );
   const fill = max > min ? ((value - min) / (max - min)) * 100 : 0;
   return (
     <input

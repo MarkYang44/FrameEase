@@ -46,6 +46,10 @@ test("Mac slider lifts only while held and keeps native keys without WebGL", asy
   });
   const { input } = await open(page);
   const amount = () => input.evaluate(e => Number(e.parentElement!.style.getPropertyValue("--lg-lift")));
+  // WebKit blurs a focused range on mousedown. Replay this in Chromium.
+  await input.press("ArrowLeft");
+  await expect(input).toBeFocused();
+  await input.evaluate(el => el.addEventListener("mousedown", () => el.blur(), { once: true }));
   await input.hover();
   await page.mouse.down();
   await expect.poll(amount).toBeGreaterThan(0.9);
@@ -53,6 +57,7 @@ test("Mac slider lifts only while held and keeps native keys without WebGL", asy
   await page.mouse.move(box.x + box.width * .8, box.y + box.height / 2, { steps: 5 });
   await page.mouse.up();
   await expect.poll(amount).toBe(0);
+  await expect(input).toBeFocused();
   const value = Number(await input.inputValue());
   expect(value).toBeGreaterThan(65);
   await input.press("ArrowLeft");
